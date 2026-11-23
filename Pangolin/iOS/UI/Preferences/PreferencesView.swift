@@ -219,14 +219,12 @@ struct PreferencesView: View {
                         }
                     }
                 }
-
-                OrgSettingsResetSection(configManager: configManager)
             }
             .navigationTitle("Preferences")
             .navigationBarTitleDisplayMode(.inline)
             .modifier(SettingsScopePrompt(configManager: configManager, pendingChange: $pendingScopedChange))
             .task {
-                await tunnelManager.refreshClientSettings()
+                await tunnelManager.pollClientSettings()
             }
         }
     }

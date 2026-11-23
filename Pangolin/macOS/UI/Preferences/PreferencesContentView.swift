@@ -241,8 +241,6 @@ struct PreferencesContentView: View {
                         }
                         .foregroundColor(.accentColor)
                     }
-
-                    OrgSettingsResetSection(configManager: configManager)
                 }
                 .formStyle(.grouped)
                 .scrollContentBackground(.hidden)
@@ -251,7 +249,7 @@ struct PreferencesContentView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .modifier(SettingsScopePrompt(configManager: configManager, pendingChange: $pendingScopedChange))
         .task {
-            await tunnelManager.refreshClientSettings()
+            await tunnelManager.pollClientSettings()
         }
         .sheet(isPresented: $showPrimaryDNSModal) {
             DNSServerModalView(

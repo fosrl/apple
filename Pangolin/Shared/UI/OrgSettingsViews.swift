@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// Whether the current org is using the global settings or its own, shown above the settings.
+/// Whether the current org is using the global settings or its own, shown above the settings,
+/// with the switch back to the global settings right under it.
 struct OrgSettingsModeSection: View {
     @ObservedObject var configManager: ConfigManager
 
@@ -19,20 +20,11 @@ struct OrgSettingsModeSection: View {
                     }
                 }
                 .font(.footnote)
-            }
-        }
-    }
-}
 
-/// Switches the current org back to the global settings, shown below the settings.
-struct OrgSettingsResetSection: View {
-    @ObservedObject var configManager: ConfigManager
-
-    var body: some View {
-        if configManager.isOrgMode, let orgName = configManager.activeOrgName {
-            Section {
-                Button("Use Global Settings for \(orgName)") {
-                    _ = configManager.resetActiveOrgSettings()
+                if configManager.isOrgMode {
+                    Button("Use Global Settings for \(orgName)") {
+                        _ = configManager.resetActiveOrgSettings()
+                    }
                 }
             }
         }
