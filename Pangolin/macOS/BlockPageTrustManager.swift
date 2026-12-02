@@ -15,6 +15,10 @@ import os.log
 /// trusting it, so the app does that part: it marks the CA as trusted for TLS servers in the
 /// admin trust domain (macOS asks for an administrator's password) and tells olm to check
 /// again. Until then, blocked sites simply fail to load.
+///
+/// Setup normally installs a CA before olm ever needs one (see BlockPageCA), so this prompt
+/// only comes up when olm makes a new CA later, such as when the old one is about to expire,
+/// or when the user skipped that setup step.
 final class BlockPageTrustManager: ObservableObject {
     /// olm's block page state while the tunnel is up and the org uses block pages.
     @Published private(set) var status: BlockPageStatus?
@@ -66,6 +70,7 @@ final class BlockPageTrustManager: ObservableObject {
             let certificate = cert.certificate
             try await Task.detached { try Self.removeTrust(certificate) }.value
             Self.setDeclined(cert.fingerprint, true)
+            BlockPageCA.userOptedOut = true
         } catch BlockPageTrustError.canceled {
             return
         } catch {
@@ -75,9 +80,19 @@ final class BlockPageTrustManager: ObservableObject {
         await recheck()
     }
 
+    /// Tells olm to check again after setup installed a new CA, so a running tunnel picks it
+    /// up without reconnecting.
+    func setupInstalledCA() async {
+        guard status != nil else { return }
+        await recheck()
+    }
+
     // MARK: - Flow
 
     private func askIfNeeded() async {
+        // Setup's block page step is still to come and installs a CA of its own, which olm
+        // switches to. Asking here too would mean two prompts for the same thing.
+        guard !BlockPageCA.needsSetup else { return }
         guard let cert = await fetchCA() else { return }
         guard !askedThisSession.contains(cert.fingerprint), !Self.isDeclined(cert.fingerprint)
         else { return }
@@ -110,6 +125,7 @@ final class BlockPageTrustManager: ObservableObject {
             let certificate = cert.certificate
             try await Task.detached { try Self.addTrust(certificate) }.value
             Self.setDeclined(cert.fingerprint, false)
+            BlockPageCA.userOptedOut = false
             os_log("Trusted the block page certificate", log: logger, type: .info)
         } catch BlockPageTrustError.canceled {
             // The user closed the password prompt; asking again from Settings still works.
@@ -205,9 +221,9 @@ final class BlockPageTrustManager: ObservableObject {
 
     /// Trusts the CA as a root for TLS servers only, for every user on this Mac (admin domain),
     /// so browsers and olm's own check, which runs as root, accept it. macOS shows its
-    /// administrator password prompt. olm has already put the certificate in the System
-    /// keychain.
-    nonisolated private static func addTrust(_ cert: SecCertificate) throws {
+    /// administrator password prompt. olm, or setup (BlockPageCA), has already put the
+    /// certificate in the System keychain.
+    nonisolated static func addTrust(_ cert: SecCertificate) throws {
         let settings: [[String: Any]] = [
             [
                 kSecTrustSettingsPolicy as String: SecPolicyCreateSSL(true, nil),
