@@ -725,13 +725,17 @@ class AuthManager: ObservableObject {
                         _ = secretManager.deleteOlmCredentials(userId: userId)
                     }
                 } catch let error as APIError {
-                    if case .httpError(let statusCode, _) = error, statusCode == 401 || statusCode == 403 {
+                    if case .httpError(401, _) = error {
                         markSessionExpiredFromConnection()
                     }
-                    if case .httpError(404, _) = error {
+                    // 403 here means the stored OLM belongs to someone else (e.g. the server's
+                    // data was reset or it was reassigned), not that the session expired: the
+                    // session was just used to fetch the user. Treat it like a missing OLM and
+                    // recover or create one, rather than locking the account after every login.
+                    if case .httpError(let statusCode, _) = error, statusCode == 403 || statusCode == 404 {
                         os_log(
-                            "Stored OLM no longer exists on server, discarding",
-                            log: logger, type: .default)
+                            "Stored OLM is gone or not this user's (HTTP %d), discarding",
+                            log: logger, type: .default, statusCode)
                         _ = secretManager.deleteOlmCredentials(userId: userId)
                     } else {
                         os_log(

@@ -8,6 +8,7 @@ struct GeneralSettingsView: View {
     @ObservedObject var tunnelManager: TunnelManager
     @StateObject private var launchAtLoginManager = LaunchAtLoginManager()
     @State private var showLaunchAtLoginErrorAlert = false
+    @AppStorage(PrivateResourcesPreferences.showInMenuKey) private var showsResourcesInMenu = true
 
     var body: some View {
         VStack(spacing: 0) {
@@ -34,6 +35,22 @@ struct GeneralSettingsView: View {
                             ))
                             .toggleStyle(.switch)
                             .labelsHidden()
+                        }
+                    }
+
+                    Section(header: Text("Menu")) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Show Resources")
+                                    .font(.system(size: 13))
+                                Text("List the private resources you can access in the menu bar menu.")
+                                    .font(.system(size: 11))
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer()
+                            Toggle("", isOn: $showsResourcesInMenu)
+                                .toggleStyle(.switch)
+                                .labelsHidden()
                         }
                     }
 

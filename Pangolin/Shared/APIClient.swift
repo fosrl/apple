@@ -9,6 +9,18 @@ enum APIError: Error, LocalizedError {
     case networkError(Error)
     case decodingError(Error)
     case blocked
+
+    /// The session is no longer accepted and logging in again would fix it: a 401, or the
+    /// 403 an org's access policy sends once its maximum session length has passed. Other
+    /// policy failures (two-factor required, password expired) need more than a new login,
+    /// so they don't count.
+    var requiresReauthentication: Bool {
+        guard case .httpError(let status, let message) = self else { return false }
+        if status == 401 { return true }
+        guard status == 403, let message else { return false }
+        return message.hasPrefix("Your session has expired")
+            || message.hasPrefix("Your session is invalid")
+    }
     
     var errorDescription: String? {
         switch self {
@@ -49,6 +61,9 @@ class APIClient: ObservableObject {
     private let csrfToken = "x-csrf-protection"
 
     var onUnauthorized: (() -> Void)?
+
+    /// Servers whose launcher rejected the `resourceType` filter, so it isn't sent to them again.
+    private var serversWithoutResourceTypeFilter: Set<String> = []
 
     private var agentName: String {
         #if os(iOS)
@@ -417,6 +432,60 @@ class APIClient: ObservableObject {
             page += 1
         }
         return gateways
+    }
+
+    /// One page of the private resources the current user can reach in the org, as the
+    /// launcher lists them: searched and paginated on the server, sorted by name.
+    ///
+    /// Servers that predate the `resourceType` filter reject it as an unknown parameter (400).
+    /// Those get the unfiltered list, with public resources dropped here, so a page may hold
+    /// fewer than `pageSize` items while `pagination` still counts every resource.
+    func listLauncherPrivateResources(
+        orgId: String, query: String, page: Int, pageSize: Int
+    ) async throws -> ListLauncherResourcesResponse {
+        var params = [
+            "groupBy": "none",
+            "groupKey": "__all__",
+            "sort_by": "name",
+            "order": "asc",
+            "page": String(page),
+            "pageSize": String(pageSize),
+        ]
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            params["query"] = trimmed
+        }
+
+        let path = "/org/\(orgId)/launcher/resources"
+        let server = baseURL
+        var result: ListLauncherResourcesResponse
+        if serversWithoutResourceTypeFilter.contains(server) {
+            let (data, response) = try await makeRequest(method: "GET", path: path, queryParams: params)
+            result = try parseResponse(data, response)
+        } else {
+            do {
+                var filtered = params
+                filtered["resourceType"] = "site"
+                let (data, response) = try await makeRequest(
+                    method: "GET", path: path, queryParams: filtered)
+                result = try parseResponse(data, response)
+            } catch APIError.httpError(400, _) {
+                let (data, response) = try await makeRequest(
+                    method: "GET", path: path, queryParams: params)
+                result = try parseResponse(data, response)
+                serversWithoutResourceTypeFilter.insert(server)
+            }
+        }
+        return ListLauncherResourcesResponse(
+            resources: result.resources.filter(\.isPrivate), pagination: result.pagination)
+    }
+
+    /// Drops the server's cached launcher results for this user, so the next list request
+    /// reflects changes made in the last minute. Same as the web launcher's refresh.
+    func invalidateLauncherCache(orgId: String) async throws {
+        let (data, response) = try await makeRequest(
+            method: "POST", path: "/org/\(orgId)/launcher/invalidate-cache", body: Data())
+        _ = try parseResponse(data, response) as EmptyResponse
     }
 
     func createOlm(userId: String, name: String) async throws -> CreateOlmResponse {

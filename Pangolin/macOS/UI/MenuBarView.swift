@@ -82,6 +82,9 @@ struct MenuBarView: View {
     @ObservedObject private var checkForUpdatesViewModel: CheckForUpdatesViewModel
     @StateObject private var activity: MenuBarActivity
     @StateObject private var submenus = MenuSubmenuController()
+    @StateObject private var privateResources: PrivateResourcesModel
+    @AppStorage(PrivateResourcesPreferences.showInMenuKey) private var showsResourcesInMenu = true
+    @AppStorage(PrivateResourcesPreferences.collapsedKey) private var resourcesCollapsed = false
     @Environment(\.openWindow) private var openWindow
     @State private var isLoggedOut = false
     @State private var isMenuVisible = false
@@ -114,6 +117,10 @@ struct MenuBarView: View {
                 authManager: authManager,
                 accountManager: accountManager,
                 tunnelManager: tunnelManager))
+        _privateResources = StateObject(
+            wrappedValue: PrivateResourcesModel(apiClient: apiClient) { [weak authManager] in
+                authManager?.markSessionExpiredFromConnection()
+            })
     }
 
     var body: some View {
@@ -196,6 +203,12 @@ struct MenuBarView: View {
         .onChange(of: isBusy, initial: true) { _, busy in
             updateLoading(busy: busy)
         }
+        .onChange(of: resourcesScope) { _, _ in
+            loadPrivateResources()
+        }
+        .onChange(of: resourcesCollapsed) { _, _ in
+            loadPrivateResources()
+        }
         .onChange(of: authManager.isAuthenticated) { oldValue, newValue in
             // Reset logged out state when authentication state changes
             if newValue {
@@ -244,6 +257,8 @@ struct MenuBarView: View {
             showsTunnelSection,
             showsOrganizationSection,
             showsExitNodeRow,
+            showsResourcesSection,
+            resourcesCollapsed,
             accountManager.accounts.isEmpty,
             authManager.sessionExpired,
             authManager.isServerDown,
@@ -276,6 +291,16 @@ struct MenuBarView: View {
             accountSection
             if showsOrganizationSection {
                 organizationSection
+            }
+            if showsResourcesSection {
+                MenuSeparator()
+                PrivateResourcesSection(
+                    model: privateResources,
+                    isCollapsed: $resourcesCollapsed,
+                    tunnelManager: tunnelManager,
+                    controller: submenus,
+                    isMenuVisible: isMenuVisible,
+                    dismissMenu: dismissMenu)
             }
         }
 
@@ -577,6 +602,32 @@ struct MenuBarView: View {
         }
     }
 
+    // MARK: - Resources
+
+    /// The org whose private resources are listed and the user they're listed for, or nil
+    /// when none can be or the user has turned the section off in Settings.
+    private var resourcesScope: [String]? {
+        guard showsResourcesInMenu, authManager.isAuthenticated, !isLoggedOut,
+            !authManager.sessionExpired,
+            let orgId = authManager.currentOrg?.orgId
+        else { return nil }
+        return [accountManager.activeAccount?.userId ?? "", orgId]
+    }
+
+    private func loadPrivateResources() {
+        guard let scope = resourcesScope else {
+            privateResources.reset()
+            return
+        }
+        // A collapsed section fetches nothing; expanding it loads.
+        guard !resourcesCollapsed else { return }
+        privateResources.load(orgId: scope[1], userId: scope[0])
+    }
+
+    private var showsResourcesSection: Bool {
+        resourcesScope != nil && !authManager.isServerDown && !privateResources.isUnsupported
+    }
+
     // MARK: - Exit node
 
     private static let exitNodeSubmenuID = "exitNode"
@@ -723,6 +774,7 @@ struct MenuBarView: View {
         // Refresh organizations in background
         if authManager.isAuthenticated {
             await authManager.refreshOrganizations()
+            loadPrivateResources()
             await tunnelManager.refreshExitNodes()
         }
     }

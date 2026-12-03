@@ -641,3 +641,116 @@ struct ServerInfo: Codable {
     let enterpriseLicenseValid: Bool
     let enterpriseLicenseType: String?
 }
+
+// MARK: - Resource Launcher
+
+struct LauncherLabel: Codable, Equatable, Hashable {
+    let labelId: Int
+    let name: String
+    let color: String
+}
+
+struct LauncherSiteInfo: Codable, Equatable, Hashable, Identifiable {
+    var id: Int { siteId }
+
+    let siteId: Int
+    let name: String
+    let niceId: String
+    let type: String
+    let online: Bool?
+}
+
+/// A resource from the launcher API. `resourceType` is "site" for private resources and
+/// "public" for public ones.
+struct LauncherResource: Codable, Equatable, Identifiable {
+    var id: String { launcherResourceKey }
+
+    let launcherResourceKey: String
+    let resourceType: String
+    let resourceId: Int
+    let siteResourceId: Int?
+    let niceId: String
+    let name: String
+    let accessDisplay: String
+    let accessCopyValue: String
+    let accessUrl: String?
+    let enabled: Bool
+    let mode: String
+    /// Private resources only, and missing from older servers.
+    let alias: String?
+    /// "push" means SSH takes no user prefix. Missing from older servers.
+    let pamMode: String?
+    let labels: [LauncherLabel]
+    let sites: [LauncherSiteInfo]
+
+    var isPrivate: Bool { resourceType == "site" }
+
+    /// The command that opens an SSH session to this resource, as the web launcher shows it:
+    /// `pangolin ssh [user@]<alias or identifier>`. Nil unless it's an SSH resource.
+    var sshCommand: String? {
+        guard mode == "ssh" else { return nil }
+        let alias = alias?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let target = (alias?.isEmpty == false ? alias : nil) ?? niceId
+        return "pangolin ssh " + (pamMode == "push" ? target : "user@\(target)")
+    }
+
+    /// Exit nodes route all traffic, so they have no address of their own.
+    var isExitNode: Bool { mode == "gateway" }
+
+    /// The address to show, or nil when there's none.
+    var displayAddress: String? {
+        if isExitNode { return "Routes all traffic" }
+        return accessDisplay.isEmpty ? nil : accessDisplay
+    }
+
+    /// A web link to open in the browser. Other kinds of address are only copied.
+    var browserURL: URL? {
+        guard let accessUrl, let url = URL(string: accessUrl),
+            let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https"
+        else { return nil }
+        return url
+    }
+
+    /// Sites as listed in the details: online first, then by name.
+    var sitesForDisplay: [LauncherSiteInfo] {
+        sites.sorted { a, b in
+            let aOnline = a.online == true
+            let bOnline = b.online == true
+            if aOnline != bOnline { return aOnline }
+            return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+        }
+    }
+
+    var onlineSiteCount: Int {
+        sites.filter { $0.online == true }.count
+    }
+
+    /// "3 Sites · 2 Online", or "Sites" when there are none.
+    var sitesSummary: String {
+        guard !sites.isEmpty else { return "Sites" }
+        let noun = sites.count == 1 ? "1 Site" : "\(sites.count) Sites"
+        return "\(noun) · \(onlineSiteCount) Online"
+    }
+
+    /// This resource as an exit node to select, or nil if it isn't one. The org's exit node
+    /// list (`available`) is what the picker connects with; the launcher's copy of the
+    /// resource stands in only until that list has loaded.
+    func exitNode(in available: [SiteResource]) -> SiteResource? {
+        guard isExitNode, let siteResourceId else { return nil }
+        return available.first(where: { $0.siteResourceId == siteResourceId })
+            ?? SiteResource(
+                siteResourceId: siteResourceId, niceId: niceId, name: name, mode: mode,
+                enabled: enabled, siteIds: sites.map(\.siteId))
+    }
+}
+
+struct LauncherPagination: Codable, Equatable {
+    let total: Int
+    let page: Int
+    let pageSize: Int
+}
+
+struct ListLauncherResourcesResponse: Codable {
+    let resources: [LauncherResource]
+    let pagination: LauncherPagination
+}
