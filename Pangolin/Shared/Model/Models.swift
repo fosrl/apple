@@ -641,3 +641,67 @@ struct ServerInfo: Codable {
     let enterpriseLicenseValid: Bool
     let enterpriseLicenseType: String?
 }
+
+// MARK: - Resource Launcher
+
+struct LauncherLabel: Codable, Equatable, Hashable {
+    let labelId: Int
+    let name: String
+    let color: String
+}
+
+struct LauncherSiteInfo: Codable, Equatable, Hashable, Identifiable {
+    var id: Int { siteId }
+
+    let siteId: Int
+    let name: String
+    let niceId: String
+    let type: String
+    let online: Bool?
+}
+
+/// A resource from the launcher API. `resourceType` is "site" for private resources and
+/// "public" for public ones.
+struct LauncherResource: Codable, Equatable, Identifiable {
+    var id: String { launcherResourceKey }
+
+    let launcherResourceKey: String
+    let resourceType: String
+    let resourceId: Int
+    let siteResourceId: Int?
+    let niceId: String
+    let name: String
+    let accessDisplay: String
+    let accessCopyValue: String
+    let accessUrl: String?
+    let enabled: Bool
+    let mode: String
+    /// Private resources only, and missing from older servers.
+    let alias: String?
+    /// "push" means SSH takes no user prefix. Missing from older servers.
+    let pamMode: String?
+    let labels: [LauncherLabel]
+    let sites: [LauncherSiteInfo]
+
+    var isPrivate: Bool { resourceType == "site" }
+
+    /// The command that opens an SSH session to this resource, as the web launcher shows it:
+    /// `pangolin ssh [user@]<alias or identifier>`. Nil unless it's an SSH resource.
+    var sshCommand: String? {
+        guard mode == "ssh" else { return nil }
+        let alias = alias?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let target = (alias?.isEmpty == false ? alias : nil) ?? niceId
+        return "pangolin ssh " + (pamMode == "push" ? target : "user@\(target)")
+    }
+}
+
+struct LauncherPagination: Codable, Equatable {
+    let total: Int
+    let page: Int
+    let pageSize: Int
+}
+
+struct ListLauncherResourcesResponse: Codable {
+    let resources: [LauncherResource]
+    let pagination: LauncherPagination
+}
