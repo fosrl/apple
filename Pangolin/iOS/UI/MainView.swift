@@ -5,6 +5,7 @@ enum TabSelection: Int {
     case status = 1
     case settings = 2
     case about = 3
+    case resources = 4
 }
 
 struct MainView: View {
@@ -20,8 +21,25 @@ struct MainView: View {
     @State private var startDeviceAuthImmediately = false
     @State private var selectedTab: TabSelection = .home
     @Environment(\.scenePhase) private var scenePhase
+    /// Lives here rather than in the tab so its list and search survive switching tabs.
+    @StateObject private var privateResources: PrivateResourcesModel
     /// Last OLM error already presented, so foregrounding does not alert again.
     @State private var presentedConnectionError: String?
+
+    init(
+        configManager: ConfigManager, authManager: AuthManager, accountManager: AccountManager,
+        tunnelManager: TunnelManager, apiClient: APIClient
+    ) {
+        self.configManager = configManager
+        self.authManager = authManager
+        self.accountManager = accountManager
+        self.tunnelManager = tunnelManager
+        self.apiClient = apiClient
+        _privateResources = StateObject(
+            wrappedValue: PrivateResourcesModel(apiClient: apiClient) { [weak authManager] in
+                authManager?.markSessionExpiredFromConnection()
+            })
+    }
 
     var body: some View {
         TabView(selection: $selectedTab) {
@@ -32,6 +50,19 @@ struct MainView: View {
                 Label("Home", systemImage: "house.fill")
             }
             .tag(TabSelection.home)
+
+            homeArrangement { sideBySide in
+                ResourcesView(
+                    model: privateResources,
+                    tunnelManager: tunnelManager,
+                    unavailableReason: resourcesUnavailableReason,
+                    splitLeadingInset: sideBySide
+                )
+            }
+            .tabItem {
+                Label("Resources", systemImage: "square.stack.3d.up.fill")
+            }
+            .tag(TabSelection.resources)
 
             homeArrangement { sideBySide in
                 statusView(splitLeadingInset: sideBySide)
@@ -104,7 +135,20 @@ struct MainView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 presentConnectionErrorIfNeeded()
+                if selectedTab == .resources { loadPrivateResources() }
             }
+        }
+        // A new account or org clears the list; it loads when the tab is showing.
+        .onChange(of: resourcesScope) { _, _ in
+            if selectedTab == .resources {
+                loadPrivateResources()
+            } else {
+                privateResources.reset()
+            }
+        }
+        // Opening the tab shows fresh results.
+        .onChange(of: selectedTab) { _, tab in
+            if tab == .resources { loadPrivateResources() }
         }
         .onChange(of: tunnelManager.connectionErrorMessage) { _, message in
             if message == nil {
@@ -112,6 +156,31 @@ struct MainView: View {
             }
             presentConnectionErrorIfNeeded()
         }
+    }
+
+    // MARK: - Resources
+
+    /// The user and org whose private resources are listed, or nil when none can be.
+    private var resourcesScope: [String]? {
+        guard authManager.isAuthenticated, !authManager.sessionExpired,
+            let orgId = authManager.currentOrg?.orgId
+        else { return nil }
+        return [accountManager.activeAccount?.userId ?? "", orgId]
+    }
+
+    private var resourcesUnavailableReason: ResourcesUnavailableReason? {
+        if !authManager.isAuthenticated || authManager.sessionExpired { return .notLoggedIn }
+        if authManager.currentOrg == nil { return .noOrganization }
+        if authManager.isServerDown { return .serverDown }
+        return nil
+    }
+
+    private func loadPrivateResources() {
+        guard let scope = resourcesScope else {
+            privateResources.reset()
+            return
+        }
+        privateResources.load(orgId: scope[1], userId: scope[0])
     }
 
     private func statusView(splitLeadingInset: Bool) -> StatusView {

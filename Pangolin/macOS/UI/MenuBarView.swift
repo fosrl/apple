@@ -117,7 +117,10 @@ struct MenuBarView: View {
                 authManager: authManager,
                 accountManager: accountManager,
                 tunnelManager: tunnelManager))
-        _privateResources = StateObject(wrappedValue: PrivateResourcesModel(apiClient: apiClient))
+        _privateResources = StateObject(
+            wrappedValue: PrivateResourcesModel(apiClient: apiClient) { [weak authManager] in
+                authManager?.markSessionExpiredFromConnection()
+            })
     }
 
     var body: some View {

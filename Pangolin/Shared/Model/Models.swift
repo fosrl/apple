@@ -693,6 +693,55 @@ struct LauncherResource: Codable, Equatable, Identifiable {
         let target = (alias?.isEmpty == false ? alias : nil) ?? niceId
         return "pangolin ssh " + (pamMode == "push" ? target : "user@\(target)")
     }
+
+    /// Exit nodes route all traffic, so they have no address of their own.
+    var isExitNode: Bool { mode == "gateway" }
+
+    /// The address to show, or nil when there's none.
+    var displayAddress: String? {
+        if isExitNode { return "Routes all traffic" }
+        return accessDisplay.isEmpty ? nil : accessDisplay
+    }
+
+    /// A web link to open in the browser. Other kinds of address are only copied.
+    var browserURL: URL? {
+        guard let accessUrl, let url = URL(string: accessUrl),
+            let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https"
+        else { return nil }
+        return url
+    }
+
+    /// Sites as listed in the details: online first, then by name.
+    var sitesForDisplay: [LauncherSiteInfo] {
+        sites.sorted { a, b in
+            let aOnline = a.online == true
+            let bOnline = b.online == true
+            if aOnline != bOnline { return aOnline }
+            return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+        }
+    }
+
+    var onlineSiteCount: Int {
+        sites.filter { $0.online == true }.count
+    }
+
+    /// "3 Sites · 2 Online", or "Sites" when there are none.
+    var sitesSummary: String {
+        guard !sites.isEmpty else { return "Sites" }
+        let noun = sites.count == 1 ? "1 Site" : "\(sites.count) Sites"
+        return "\(noun) · \(onlineSiteCount) Online"
+    }
+
+    /// This resource as an exit node to select, or nil if it isn't one. The org's exit node
+    /// list (`available`) is what the picker connects with; the launcher's copy of the
+    /// resource stands in only until that list has loaded.
+    func exitNode(in available: [SiteResource]) -> SiteResource? {
+        guard isExitNode, let siteResourceId else { return nil }
+        return available.first(where: { $0.siteResourceId == siteResourceId })
+            ?? SiteResource(
+                siteResourceId: siteResourceId, niceId: niceId, name: name, mode: mode,
+                enabled: enabled, siteIds: sites.map(\.siteId))
+    }
 }
 
 struct LauncherPagination: Codable, Equatable {

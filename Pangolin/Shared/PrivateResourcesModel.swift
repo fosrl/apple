@@ -28,6 +28,8 @@ final class PrivateResourcesModel: ObservableObject {
     @Published private(set) var loadedQuery: String?
 
     private let apiClient: APIClient
+    /// Called when a load finds the session no longer accepted, to ask the user to log in again.
+    private let onSessionExpired: () -> Void
     private var scope: Scope?
     private var nextPage = 1
     private var hasMore = false
@@ -47,8 +49,9 @@ final class PrivateResourcesModel: ObservableObject {
         let orgId: String
     }
 
-    init(apiClient: APIClient) {
+    init(apiClient: APIClient, onSessionExpired: @escaping () -> Void) {
         self.apiClient = apiClient
+        self.onSessionExpired = onSessionExpired
     }
 
     private var trimmedQuery: String {
@@ -95,21 +98,26 @@ final class PrivateResourcesModel: ObservableObject {
     /// Reloads from scratch, like the web launcher's refresh: the server's cached results
     /// (kept up to a minute) are dropped first so recent changes show.
     func refresh() {
+        Task { await refreshAndWait() }
+    }
+
+    /// `refresh()` that returns once the first page is in, e.g. for pull to refresh.
+    func refreshAndWait() async {
         guard let scope else { return }
         generation += 1
         let generation = generation
         searchTask?.cancel()
         loadTask?.cancel()
+        loadTask = nil
         isLoading = true
         isLoadingMore = false
 
-        loadTask = Task { [weak self, apiClient] in
-            // Older servers may lack the endpoint; reloading still helps once the cache expires.
-            try? await apiClient.invalidateLauncherCache(orgId: scope.orgId)
-            guard let self, !Task.isCancelled, self.generation == generation else { return }
-            self.loadTask = nil
-            self.reload()
-        }
+        // Older servers may lack the endpoint; reloading still helps once the cache expires.
+        try? await apiClient.invalidateLauncherCache(orgId: scope.orgId)
+        // A newer load (another org, search or refresh) has taken over.
+        guard self.generation == generation else { return }
+        reload()
+        await loadTask?.value
     }
 
     /// Fetches the next page once the row at `resource` comes into view near the end.
@@ -190,6 +198,12 @@ final class PrivateResourcesModel: ObservableObject {
         isLoadingMore = false
 
         if let failure {
+            // Logging in again is the fix, so ask for that rather than showing an error.
+            // The scope then clears, which empties the list.
+            if (failure as? APIError)?.requiresReauthentication == true {
+                onSessionExpired()
+                return
+            }
             if case APIError.httpError(404, _) = failure {
                 isUnsupported = true
                 resources = []
@@ -222,5 +236,32 @@ final class PrivateResourcesModel: ObservableObject {
         // Resources added or removed between page loads shift the pages, so skip repeats.
         let seen = Set(resources.map(\.id))
         resources += items.filter { !seen.contains($0.id) }
+    }
+}
+
+/// Display names and symbols for private resource modes.
+enum PrivateResourceMode {
+    static func label(for mode: String) -> String {
+        switch mode {
+        case "host": return "Host"
+        case "cidr": return "CIDR Range"
+        case "http": return "HTTP"
+        case "ssh": return "SSH"
+        case "inference": return "AI Inference"
+        case "gateway": return "Exit Node"
+        default: return mode.isEmpty ? "—" : mode.capitalized
+        }
+    }
+
+    static func symbol(for mode: String) -> String {
+        switch mode {
+        case "host": return "server.rack"
+        case "cidr": return "network"
+        case "http": return "globe"
+        case "ssh": return "terminal"
+        case "inference": return "sparkles"
+        case "gateway": return "arrow.triangle.branch"
+        default: return "cube"
+        }
     }
 }

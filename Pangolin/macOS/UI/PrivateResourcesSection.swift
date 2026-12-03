@@ -222,35 +222,11 @@ struct PrivateResourceDetailSubmenu: View {
     /// A resource can sit on a network with thousands of sites; only this many are listed.
     static let maxListedSites = 10
 
-    private var sortedSites: [LauncherSiteInfo] {
-        resource.sites.sorted { a, b in
-            let aOnline = a.online == true
-            let bOnline = b.online == true
-            if aOnline != bOnline { return aOnline }
-            return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
-        }
-    }
-
-    private var onlineCount: Int {
-        resource.sites.filter { $0.online == true }.count
-    }
-
-    /// Only web links are opened; anything else is copied instead.
-    private var browserURL: URL? {
-        guard let value = resource.accessUrl, let url = URL(string: value),
-            let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https"
-        else { return nil }
-        return url
-    }
-
     var body: some View {
+        let browserURL = resource.browserURL
         MenuSectionHeader(title: resource.name)
         MenuDetailRow(label: "Type", value: PrivateResourceMode.label(for: resource.mode))
-        if resource.mode == "gateway" {
-            MenuDetailRow(label: "Address", value: "Routes all traffic")
-        } else {
-            MenuDetailRow(label: "Address", value: resource.accessDisplay.isEmpty ? "—" : resource.accessDisplay)
-        }
+        MenuDetailRow(label: "Address", value: resource.displayAddress ?? "—")
         if !resource.labels.isEmpty {
             MenuDetailRow(label: "Labels", value: resource.labels.map(\.name).joined(separator: ", "))
         }
@@ -258,10 +234,9 @@ struct PrivateResourceDetailSubmenu: View {
         MenuSeparator()
         sitesSection
 
-        if resource.mode == "gateway", let siteResourceId = resource.siteResourceId {
+        if resource.isExitNode, resource.siteResourceId != nil {
             MenuSeparator()
-            PrivateResourceExitNodeItem(
-                resource: resource, siteResourceId: siteResourceId, tunnelManager: tunnelManager)
+            PrivateResourceExitNodeItem(resource: resource, tunnelManager: tunnelManager)
         }
 
         if browserURL != nil || !resource.accessCopyValue.isEmpty || resource.sshCommand != nil {
@@ -274,7 +249,6 @@ struct PrivateResourceDetailSubmenu: View {
             }
             if let sshCommand = resource.sshCommand {
                 MenuItem(title: "Copy SSH Command") { copy(sshCommand) }
-                    .help(sshCommand)
             }
             if !resource.accessCopyValue.isEmpty {
                 MenuItem(title: "Copy Address") { copy(resource.accessCopyValue) }
@@ -291,12 +265,11 @@ struct PrivateResourceDetailSubmenu: View {
 
     @ViewBuilder
     private var sitesSection: some View {
-        let sites = sortedSites
+        let sites = resource.sitesForDisplay
+        MenuSectionHeader(title: resource.sitesSummary)
         if sites.isEmpty {
-            MenuSectionHeader(title: "Sites")
             MenuLabel(text: "No sites")
         } else {
-            MenuSectionHeader(title: sitesTitle(count: sites.count))
             ForEach(sites.prefix(Self.maxListedSites)) { site in
                 PrivateResourceSiteRow(site: site)
             }
@@ -305,11 +278,6 @@ struct PrivateResourceDetailSubmenu: View {
             }
         }
     }
-
-    private func sitesTitle(count: Int) -> String {
-        let noun = count == 1 ? "1 Site" : "\(count) Sites"
-        return "\(noun) · \(onlineCount) Online"
-    }
 }
 
 /// Routes all traffic through an exit node resource, or stops if it's the one in use. Matches
@@ -317,48 +285,18 @@ struct PrivateResourceDetailSubmenu: View {
 /// is starting.
 private struct PrivateResourceExitNodeItem: View {
     let resource: LauncherResource
-    let siteResourceId: Int
     @ObservedObject var tunnelManager: TunnelManager
 
-    private var isActive: Bool {
-        tunnelManager.activeExitNodeId == siteResourceId
-    }
-
-    private var isDisabled: Bool {
-        if tunnelManager.isExitNodeLocked { return true }
-        switch tunnelManager.status {
-        case .starting, .registering: return true
-        default: return false
-        }
-    }
-
-    /// The org's exit node list is what the picker connects with; the launcher's copy of the
-    /// resource stands in only until that list has loaded.
-    private var node: SiteResource {
-        tunnelManager.availableExitNodes.first(where: { $0.siteResourceId == siteResourceId })
-            ?? SiteResource(
-                siteResourceId: siteResourceId, niceId: resource.niceId, name: resource.name,
-                mode: resource.mode, enabled: resource.enabled,
-                siteIds: resource.sites.map(\.siteId))
-    }
-
     var body: some View {
+        let isActive = tunnelManager.isActiveExitNode(resource)
         MenuItem(
             title: isActive ? "Stop Using as Exit Node" : "Use as Exit Node",
             showsCheckColumn: true,
             isChecked: isActive
         ) {
-            let node = node
-            let isActive = isActive
-            Task {
-                if isActive {
-                    await tunnelManager.disableExitNode()
-                } else {
-                    await tunnelManager.selectExitNode(node)
-                }
-            }
+            Task { await tunnelManager.toggleExitNode(resource) }
         }
-        .disabled(isDisabled)
+        .disabled(!tunnelManager.canChangeExitNode)
     }
 }
 
@@ -378,32 +316,5 @@ private struct PrivateResourceSiteRow: View {
         .frame(maxWidth: .infinity, minHeight: MenuMetrics.rowHeight, alignment: .leading)
         .contentShape(Rectangle())
         .onHover { if $0 { submenuController?.pointerEnteredOtherRow() } }
-    }
-}
-
-/// Display names and symbols for private resource modes.
-enum PrivateResourceMode {
-    static func label(for mode: String) -> String {
-        switch mode {
-        case "host": return "Host"
-        case "cidr": return "CIDR Range"
-        case "http": return "HTTP"
-        case "ssh": return "SSH"
-        case "inference": return "AI Inference"
-        case "gateway": return "Exit Node"
-        default: return mode.isEmpty ? "—" : mode.capitalized
-        }
-    }
-
-    static func symbol(for mode: String) -> String {
-        switch mode {
-        case "host": return "server.rack"
-        case "cidr": return "network"
-        case "http": return "globe"
-        case "ssh": return "terminal"
-        case "inference": return "sparkles"
-        case "gateway": return "arrow.triangle.branch"
-        default: return "cube"
-        }
     }
 }

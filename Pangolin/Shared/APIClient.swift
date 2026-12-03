@@ -9,6 +9,18 @@ enum APIError: Error, LocalizedError {
     case networkError(Error)
     case decodingError(Error)
     case blocked
+
+    /// The session is no longer accepted and logging in again would fix it: a 401, or the
+    /// 403 an org's access policy sends once its maximum session length has passed. Other
+    /// policy failures (two-factor required, password expired) need more than a new login,
+    /// so they don't count.
+    var requiresReauthentication: Bool {
+        guard case .httpError(let status, let message) = self else { return false }
+        if status == 401 { return true }
+        guard status == 403, let message else { return false }
+        return message.hasPrefix("Your session has expired")
+            || message.hasPrefix("Your session is invalid")
+    }
     
     var errorDescription: String? {
         switch self {

@@ -1089,6 +1089,32 @@ class TunnelManager: NSObject, ObservableObject {
         configManager.serverSettings?.lockedExitNode != nil
     }
 
+    /// Whether the exit node can be changed right now: not while the server locks it or the
+    /// tunnel is still starting.
+    var canChangeExitNode: Bool {
+        guard !isExitNodeLocked else { return false }
+        switch status {
+        case .starting, .registering: return false
+        default: return true
+        }
+    }
+
+    /// Whether `resource` is the exit node in use.
+    func isActiveExitNode(_ resource: LauncherResource) -> Bool {
+        resource.isExitNode && resource.siteResourceId != nil
+            && activeExitNodeId == resource.siteResourceId
+    }
+
+    /// Routes all traffic through `resource`, or stops if it's already the exit node in use.
+    /// Does nothing if it isn't an exit node.
+    func toggleExitNode(_ resource: LauncherResource) async {
+        if isActiveExitNode(resource) {
+            await disableExitNode()
+        } else if let node = resource.exitNode(in: availableExitNodes) {
+            await selectExitNode(node)
+        }
+    }
+
     /// Fetches the settings the current org's server manages and applies them. Runs on every
     /// connect and when Settings opens. If the server can't be reached the last fetched
     /// settings keep applying.
