@@ -299,6 +299,7 @@ struct MenuBarView: View {
                     isCollapsed: $resourcesCollapsed,
                     tunnelManager: tunnelManager,
                     controller: submenus,
+                    isMenuVisible: isMenuVisible,
                     dismissMenu: dismissMenu)
             }
         }

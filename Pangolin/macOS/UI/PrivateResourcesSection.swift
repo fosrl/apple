@@ -21,6 +21,8 @@ struct PrivateResourcesSection: View {
     /// Applies exit node choices made from a resource's details.
     let tunnelManager: TunnelManager
     let controller: MenuSubmenuController
+    /// Whether the menu is open. Each opening sizes the list afresh.
+    let isMenuVisible: Bool
     /// Closes the menu after an action, e.g. copying an address.
     let dismissMenu: () -> Void
 
@@ -28,13 +30,43 @@ struct PrivateResourcesSection: View {
     static let maxVisibleRows = 8
 
     @State private var isHeaderHovered = false
+    /// The most rows the list has shown since the menu opened. The list keeps that height
+    /// while searching, so the menu doesn't shrink and jump around as results narrow.
+    @State private var reservedRows = 0
 
     var body: some View {
+        // The header is always there, so it carries the resets.
         header
+            .onChange(of: isMenuVisible) { _, visible in
+                if visible { resetReservedRows() }
+            }
+            .onChange(of: isCollapsed) { _, _ in resetReservedRows() }
+            // Another org or user, or logging out, starts the list over.
+            .onChange(of: model.loadedQuery == nil) { _, cleared in
+                if cleared { resetReservedRows() }
+            }
         if !isCollapsed {
             PrivateResourcesSearchField(text: $model.query)
             content
+                .onChange(of: shownRows, initial: true) { _, rows in
+                    reservedRows = max(reservedRows, rows)
+                }
         }
+    }
+
+    /// Rows the list shows right now, up to where it starts scrolling.
+    private var shownRows: Int {
+        min(model.resources.count + (model.isLoadingMore ? 1 : 0), Self.maxVisibleRows)
+    }
+
+    /// The list's height: never shorter than it has been since the menu opened.
+    private var listHeight: CGFloat {
+        CGFloat(max(reservedRows, shownRows)) * MenuMetrics.rowHeight
+    }
+
+    /// Starts the reserved height over from the rows shown now.
+    private func resetReservedRows() {
+        reservedRows = shownRows
     }
 
     /// Clicking anywhere on the header folds or unfolds the section.
@@ -96,27 +128,33 @@ struct PrivateResourcesSection: View {
         }
     }
 
-    @ViewBuilder
     private var content: some View {
-        if model.resources.isEmpty {
-            if model.isLoading || model.loadedQuery == nil {
-                MenuLabel(text: "Loading…")
-            } else if let error = model.errorMessage {
-                MenuLabel(text: error, systemImage: "exclamationmark.triangle.fill", tint: .orange)
-            } else if let query = model.loadedQuery, !query.isEmpty {
-                MenuLabel(text: "No private resources match “\(query)”.")
+        Group {
+            if model.resources.isEmpty {
+                // Keeps the height the list had, with the message at the top.
+                emptyState
+                    .frame(minHeight: listHeight, alignment: .top)
             } else {
-                MenuLabel(text: "No private resources")
+                list
             }
+        }
+    }
+
+    @ViewBuilder
+    private var emptyState: some View {
+        if model.isLoading || model.loadedQuery == nil {
+            MenuLabel(text: "Loading…")
+        } else if let error = model.errorMessage {
+            MenuLabel(text: error, systemImage: "exclamationmark.triangle.fill", tint: .orange)
+        } else if let query = model.loadedQuery, !query.isEmpty {
+            MenuLabel(text: "No private resources match “\(query)”.")
         } else {
-            list
+            MenuLabel(text: "No private resources")
         }
     }
 
     private var list: some View {
-        let rowCount = model.resources.count + (model.isLoadingMore ? 1 : 0)
-        let height = CGFloat(min(rowCount, Self.maxVisibleRows)) * MenuMetrics.rowHeight
-        return ScrollView(.vertical) {
+        ScrollView(.vertical) {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(model.resources) { resource in
                     PrivateResourceRow(
@@ -132,7 +170,7 @@ struct PrivateResourcesSection: View {
             }
         }
         .scrollIndicators(.automatic)
-        .frame(height: height)
+        .frame(height: listHeight, alignment: .top)
         .closesSubmenuWhileScrolling(controller)
         .opacity(model.isLoading ? 0.5 : 1)
         .animation(.easeInOut(duration: 0.15), value: model.isLoading)
