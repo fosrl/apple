@@ -604,17 +604,17 @@ private struct MacOnboardingBlockPagePageContent: View {
                 .foregroundColor(.accentColor)
                 .padding(.bottom, 24)
 
-            Text("Install Certificate")
+            Text("Install the Pangolin Certificate")
                 .font(.title2.weight(.semibold))
                 .multilineTextAlignment(.center)
                 .padding(.bottom, 8)
 
             VStack(spacing: 8) {
                 Text(
-                    "You must install a certificate to allow Pangolin to show placeholder pages and override HTTPS config for critical functionality. This is required for Pangolin blocking features to work properly."
+                    "Some Pangolin features need this Mac to trust a certificate that Pangolin creates for this Mac only. For example, when your administrator blocks a website, Pangolin uses it to show a page explaining why instead of an error."
                 )
                 Text(
-                    "macOS will ask for an administrator's password twice: once to save the certificate, and once to trust it."
+                    "macOS will ask for an administrator's password twice: once to add the certificate and once to trust it."
                 )
             }
             .font(.body)
@@ -624,7 +624,7 @@ private struct MacOnboardingBlockPagePageContent: View {
 
             Spacer()
 
-            Text("If you skip this, blocked sites just fail to load.")
+            Text("You can skip this and install it later in Settings > General, but some features won't work until you do.")
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)

@@ -77,7 +77,7 @@ final class BlockPageTrustManager: ObservableObject {
         } catch BlockPageTrustError.canceled {
             return
         } catch {
-            showError("Pangolin could not remove the block page certificate.", error)
+            showError("Pangolin could not remove the certificate.", error)
             return
         }
         await recheck()
@@ -101,7 +101,7 @@ final class BlockPageTrustManager: ObservableObject {
         } catch BlockPageTrustError.canceled {
             return
         } catch {
-            showError("Pangolin could not install the block page certificate.", error)
+            showError("Pangolin could not install the certificate.", error)
             return
         }
         refreshLocal()
@@ -117,7 +117,7 @@ final class BlockPageTrustManager: ObservableObject {
         } catch BlockPageTrustError.canceled {
             return
         } catch {
-            showError("Pangolin could not remove the block page certificate.", error)
+            showError("Pangolin could not remove the certificate.", error)
             return
         }
         refreshLocal()
@@ -146,13 +146,12 @@ final class BlockPageTrustManager: ObservableObject {
 
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
-        alert.messageText = "Show a page when a site is blocked?"
+        alert.messageText = "Trust the Pangolin certificate?"
         alert.informativeText =
-            "Your organization blocks some websites. To explain why a secure (HTTPS) site "
-            + "won't open, Pangolin needs this Mac to trust a certificate that it created for "
-            + "this Mac only and uses for nothing else. macOS will ask for an administrator's "
-            + "password.\n\nIf you skip this, blocked sites just fail to load. You can change "
-            + "this later in Settings > General."
+            "Some features your organization uses need this Mac to trust a certificate that "
+            + "Pangolin created for this Mac only and uses for nothing else. macOS will ask "
+            + "for an administrator's password.\n\nYou can change this later in Settings > "
+            + "General."
         alert.alertStyle = .informational
         alert.addButton(withTitle: "Allow")
         alert.addButton(withTitle: "Not Now")
@@ -177,7 +176,7 @@ final class BlockPageTrustManager: ObservableObject {
             // The user closed the password prompt; asking again from Settings still works.
             return
         } catch {
-            showError("Pangolin could not trust the block page certificate.", error)
+            showError("Pangolin could not trust the certificate.", error)
             return
         }
         await recheck()
@@ -322,10 +321,10 @@ struct BlockPageTrustSection: View {
     @ObservedObject var manager: BlockPageTrustManager
 
     var body: some View {
-        Section(header: Text("Block Page")) {
+        Section(header: Text("Certificate")) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Show a Page for Blocked Sites")
+                    Text("Pangolin Certificate")
                         .font(.system(size: 13))
                     Text(description)
                         .font(.system(size: 11))
@@ -359,27 +358,22 @@ struct BlockPageTrustSection: View {
         .onChange(of: manager.status) { _, _ in manager.refreshLocal() }
     }
 
-    private var description: String {
-        if let status = manager.status {
-            return description(status)
-        }
-        if manager.isInstalledLocally {
-            return "This Mac trusts a certificate that Pangolin created for it only, so sites "
-                + "your organization blocks can show a page explaining why."
-        }
-        return "Sites your organization blocks fail to load. To show a page instead, this Mac "
-            + "needs to trust a certificate that Pangolin creates for it only."
-    }
+    private static let installedText =
+        "Installed. This Mac trusts a certificate that Pangolin created for it only."
+    private static let notInstalledText =
+        "Not installed. Some features your organization uses need this Mac to trust a "
+        + "certificate that Pangolin creates for it only."
 
-    private func description(_ status: BlockPageStatus) -> String {
+    private var description: String {
+        guard let status = manager.status else {
+            return manager.isInstalledLocally ? Self.installedText : Self.notInstalledText
+        }
         if status.trusted {
-            return "Blocked sites show a page from your organization. This Mac trusts a "
-                + "certificate that Pangolin created for it only."
+            return Self.installedText
         }
         if status.needsTrust == true {
-            return "Blocked sites fail to load. To show a page instead, this Mac needs to "
-                + "trust a certificate that Pangolin created for it only."
+            return Self.notInstalledText
         }
-        return status.error ?? "Blocked sites fail to load."
+        return status.error ?? "Pangolin could not check the certificate."
     }
 }

@@ -100,7 +100,7 @@ enum BlockPageCA {
         do {
             try AdministratorShell.run(
                 installCommand(cert: certURL.path, key: keyURL.path),
-                prompt: "Pangolin wants to add a certificate for showing block pages.")
+                prompt: "Pangolin wants to add a certificate.")
         } catch AdministratorShell.Failure.canceled {
             throw BlockPageTrustError.canceled
         } catch AdministratorShell.Failure.failed(let message) {
