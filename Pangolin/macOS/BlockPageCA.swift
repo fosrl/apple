@@ -38,17 +38,22 @@ enum BlockPageCA {
     /// Whether this Mac trusts a Pangolin block page CA that olm will keep using for a while.
     /// Checks the admin trust settings, where both this setup and olm's own prompt put it.
     static func isInstalled(now: Date = Date()) -> Bool {
-        var certificates: CFArray?
-        guard SecTrustSettingsCopyCertificates(.admin, &certificates) == errSecSuccess,
-            let list = certificates as? [SecCertificate]
-        else { return false }
-        return list.contains { cert in
-            guard let summary = SecCertificateCopySubjectSummary(cert) as String?,
-                summary.hasPrefix(commonName),
-                let notAfter = expiry(of: cert),
+        trustedCertificates().contains { cert in
+            guard let notAfter = expiry(of: cert),
                 notAfter.timeIntervalSince(now) > renewBefore
             else { return false }
             return isTrustedAsRoot(cert)
+        }
+    }
+
+    /// Pangolin block page CAs that have admin trust settings, whatever those settings are.
+    private static func trustedCertificates() -> [SecCertificate] {
+        var certificates: CFArray?
+        guard SecTrustSettingsCopyCertificates(.admin, &certificates) == errSecSuccess,
+            let list = certificates as? [SecCertificate]
+        else { return [] }
+        return list.filter { cert in
+            (SecCertificateCopySubjectSummary(cert) as String?)?.hasPrefix(commonName) == true
         }
     }
 
@@ -105,6 +110,19 @@ enum BlockPageCA {
         let certificate = generated.certificate
         try await Task.detached { try BlockPageTrustManager.addTrust(certificate) }.value
         userOptedOut = false
+    }
+
+    /// Removes the trust from every Pangolin block page CA on this Mac, for Settings when olm
+    /// is not running to say which CA it uses. Like olm's own Remove, this leaves the
+    /// certificates in the System keychain. macOS asks for an administrator's password.
+    static func removeTrust() async throws {
+        let certificates = trustedCertificates()
+        try await Task.detached {
+            for certificate in certificates {
+                try BlockPageTrustManager.removeTrust(certificate)
+            }
+        }.value
+        userOptedOut = true
     }
 
     /// Writes the CA where olm reads it and puts the certificate in the System keychain,

@@ -23,6 +23,9 @@ final class BlockPageTrustManager: ObservableObject {
     /// olm's block page state while the tunnel is up and the org uses block pages.
     @Published private(set) var status: BlockPageStatus?
     @Published private(set) var isWorking = false
+    /// Whether this Mac trusts a block page CA, checked locally. Settings shows this while olm
+    /// reports no block page state, such as when the tunnel is down.
+    @Published private(set) var isInstalledLocally = false
 
     private let socketManager: SocketManager
     /// CAs the user was already asked about this session, by fingerprint.
@@ -80,6 +83,49 @@ final class BlockPageTrustManager: ObservableObject {
         await recheck()
     }
 
+    /// Re-reads isInstalledLocally from the trust settings.
+    func refreshLocal() {
+        let installed = BlockPageCA.isInstalled()
+        if isInstalledLocally != installed {
+            isInstalledLocally = installed
+        }
+    }
+
+    /// Creates and installs a new CA the way setup does, for Settings while olm reports no
+    /// block page state. olm loads it when the tunnel next starts.
+    func installLocally() async {
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            try await BlockPageCA.install()
+        } catch BlockPageTrustError.canceled {
+            return
+        } catch {
+            showError("Pangolin could not install the block page certificate.", error)
+            return
+        }
+        refreshLocal()
+        await setupInstalledCA()
+    }
+
+    /// Removes the trust from this Mac's block page CAs without asking olm which one it uses.
+    func removeLocally() async {
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            try await BlockPageCA.removeTrust()
+        } catch BlockPageTrustError.canceled {
+            return
+        } catch {
+            showError("Pangolin could not remove the block page certificate.", error)
+            return
+        }
+        refreshLocal()
+        if status != nil {
+            await recheck()
+        }
+    }
+
     /// Tells olm to check again after setup installed a new CA, so a running tunnel picks it
     /// up without reconnecting.
     func setupInstalledCA() async {
@@ -106,7 +152,7 @@ final class BlockPageTrustManager: ObservableObject {
             + "won't open, Pangolin needs this Mac to trust a certificate that it created for "
             + "this Mac only and uses for nothing else. macOS will ask for an administrator's "
             + "password.\n\nIf you skip this, blocked sites just fail to load. You can change "
-            + "this later in Settings > Connection."
+            + "this later in Settings > General."
         alert.alertStyle = .informational
         alert.addButton(withTitle: "Allow")
         alert.addButton(withTitle: "Not Now")
@@ -234,7 +280,7 @@ final class BlockPageTrustManager: ObservableObject {
         try check(SecTrustSettingsSetTrustSettings(cert, .admin, settings as CFArray))
     }
 
-    nonisolated private static func removeTrust(_ cert: SecCertificate) throws {
+    nonisolated static func removeTrust(_ cert: SecCertificate) throws {
         let status = SecTrustSettingsRemoveTrustSettings(cert, .admin)
         if status == errSecItemNotFound {
             return
@@ -269,26 +315,27 @@ nonisolated enum BlockPageTrustError: LocalizedError {
     }
 }
 
-/// Settings > Connection row for the block page certificate. Shown only while olm reports
-/// that the org uses block pages.
+/// Settings > General row for the block page certificate. While olm reports block page
+/// state (tunnel up, org uses block pages) it follows olm's CA; otherwise it checks this Mac
+/// and installs or removes a CA the same way setup does.
 struct BlockPageTrustSection: View {
     @ObservedObject var manager: BlockPageTrustManager
 
     var body: some View {
-        if let status = manager.status {
-            Section(header: Text("Block Page")) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Show a Page for Blocked Sites")
-                            .font(.system(size: 13))
-                        Text(description(status))
-                            .font(.system(size: 11))
-                            .foregroundColor(.secondary)
-                    }
-                    Spacer()
-                    if manager.isWorking {
-                        ProgressView().controlSize(.small)
-                    } else if status.trusted {
+        Section(header: Text("Block Page")) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Show a Page for Blocked Sites")
+                        .font(.system(size: 13))
+                    Text(description)
+                        .font(.system(size: 11))
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+                if manager.isWorking {
+                    ProgressView().controlSize(.small)
+                } else if let status = manager.status {
+                    if status.trusted {
                         Button("Remove...") { Task { await manager.remove() } }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
@@ -297,9 +344,31 @@ struct BlockPageTrustSection: View {
                             .buttonStyle(.bordered)
                             .controlSize(.small)
                     }
+                } else if manager.isInstalledLocally {
+                    Button("Remove...") { Task { await manager.removeLocally() } }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                } else {
+                    Button("Install...") { Task { await manager.installLocally() } }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                 }
             }
         }
+        .onAppear { manager.refreshLocal() }
+        .onChange(of: manager.status) { _, _ in manager.refreshLocal() }
+    }
+
+    private var description: String {
+        if let status = manager.status {
+            return description(status)
+        }
+        if manager.isInstalledLocally {
+            return "This Mac trusts a certificate that Pangolin created for it only, so sites "
+                + "your organization blocks can show a page explaining why."
+        }
+        return "Sites your organization blocks fail to load. To show a page instead, this Mac "
+            + "needs to trust a certificate that Pangolin creates for it only."
     }
 
     private func description(_ status: BlockPageStatus) -> String {
