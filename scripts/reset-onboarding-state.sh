@@ -10,6 +10,8 @@ KEYS=(
   "net.pangolin.Pangolin.Onboarding.hasAcknowledgedPrivacy"
   "net.pangolin.Pangolin.Onboarding.hasCompletedVPNInstallOnboarding"
   "net.pangolin.Pangolin.Onboarding.hasCompletedSystemExtensionOnboarding"
+  "net.pangolin.Pangolin.BlockPage.userRemoved"
+  "net.pangolin.Pangolin.BlockPage.declinedCAs"
 )
 
 echo "Resetting Pangolin onboarding state and clearing accounts..."
@@ -26,6 +28,31 @@ if [[ -f "$CONTAINER_PLIST" ]]; then
   for key in "${KEYS[@]}"; do
     defaults delete "$CONTAINER_PLIST" "$key" 2>/dev/null || true
   done
+fi
+
+# Block page certificate: remove its trust setting and the certificate from the System
+# keychain, and the copy olm loads, so setup shows the certificate step again. Needs sudo.
+SYSTEM_KEYCHAIN="/Library/Keychains/System.keychain"
+BLOCKPAGE_DIR="/Library/Application Support/olm/blockpage"
+CA_HASHES=$(security find-certificate -a -Z -c "Pangolin Block Page CA" "$SYSTEM_KEYCHAIN" 2>/dev/null \
+  | awk '/^SHA-1 hash:/ {print $3}' || true)
+if [[ -n "$CA_HASHES" || -d "$BLOCKPAGE_DIR" ]]; then
+  echo "Removing the block page certificate (you may be asked for your password)..."
+  CERT_TMP=$(mktemp -d)
+  for hash in $CA_HASHES; do
+    security find-certificate -a -Z -c "Pangolin Block Page CA" -p "$SYSTEM_KEYCHAIN" 2>/dev/null \
+      | awk -v h="$hash" '
+          /^SHA-1 hash:/ { keep = ($3 == h) }
+          keep && /BEGIN CERTIFICATE/ { out = 1 }
+          out { print }
+          /END CERTIFICATE/ { out = 0 }' > "$CERT_TMP/$hash.pem"
+    if [[ -s "$CERT_TMP/$hash.pem" ]]; then
+      sudo security remove-trusted-cert -d "$CERT_TMP/$hash.pem" 2>/dev/null || true
+    fi
+    sudo security delete-certificate -Z "$hash" "$SYSTEM_KEYCHAIN" >/dev/null 2>&1 || true
+  done
+  rm -rf "$CERT_TMP"
+  sudo rm -rf "$BLOCKPAGE_DIR"
 fi
 
 # # Clear accounts (standard Application Support)

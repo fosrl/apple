@@ -2,16 +2,16 @@ import SwiftUI
 import AppKit
 import Combine
 
-/// macOS onboarding view model: welcome, privacy, system extension, block page certificate,
-/// VPN profile.
+/// macOS onboarding view model: welcome, privacy, system extension, VPN profile, block page
+/// certificate.
 final class MacOnboardingViewModel: ObservableObject {
     /// The pages in order. currentIndex holds the raw value.
     enum Step: Int {
         case welcome
         case privacy
         case systemExtension
-        case blockPage
         case vpn
+        case blockPage
         /// Only shown when there are no accounts yet.
         case completion
     }
@@ -89,10 +89,10 @@ final class MacOnboardingViewModel: ObservableObject {
                 step = .privacy
             } else if needsSystemExtension {
                 step = .systemExtension
-            } else if needsBlockPage {
-                step = .blockPage
-            } else {
+            } else if needsVPN {
                 step = .vpn
+            } else {
+                step = .blockPage
             }
             currentIndex = step.rawValue
         }
@@ -155,19 +155,19 @@ final class MacOnboardingViewModel: ObservableObject {
         blockPageCAInstalled = true
         hasCompletedBlockPage = true
         await tunnelManager.blockPageTrust.setupInstalledCA()
-        goToNextPage()
+        finishSetup()
     }
 
     @MainActor
     func handleBlockPageSkipTapped() {
         BlockPageCA.userOptedOut = true
         hasCompletedBlockPage = true
-        goToNextPage()
+        finishSetup()
     }
 
     @MainActor
-    func handleBlockPageNext() {
-        goToNextPage()
+    func handleBlockPageDoneTapped() {
+        finishSetup()
     }
 
     @MainActor
@@ -184,9 +184,15 @@ final class MacOnboardingViewModel: ObservableObject {
     }
 
     @MainActor
-    func handleDoneTapped() {
-        // On VPN step with no accounts: show completion page instead of closing
-        if currentStep == .vpn, vpnInstalled, hasNoAccounts {
+    func handleVPNNext() {
+        goToNextPage()
+    }
+
+    /// The block page step is the last one: with no accounts yet, show the completion page
+    /// instead of closing.
+    @MainActor
+    private func finishSetup() {
+        if hasNoAccounts {
             currentIndex = Step.completion.rawValue
             return
         }
@@ -271,13 +277,13 @@ struct MacOnboardingFlowView: View {
                             isCompleted: viewModel.hasCompletedSystemExtension,
                             isInstalling: viewModel.isInstallingSystemExtension
                         )
-                    case .blockPage:
-                        MacOnboardingBlockPagePageContent()
                     case .vpn:
                         MacOnboardingVPNPageContent(
                             vpnInstalled: viewModel.vpnInstalled,
                             isInstalling: viewModel.isInstallingVPN
                         )
+                    case .blockPage:
+                        MacOnboardingBlockPagePageContent()
                     case .completion:
                         MacOnboardingCompletionPageContent()
                     }
@@ -362,10 +368,10 @@ struct MacOnboardingFlowView: View {
             return (viewModel.hasAcknowledgedPrivacy, "You've already confirmed this step")
         case .systemExtension:
             return (viewModel.hasCompletedSystemExtension, "System extension installed")
-        case .blockPage:
-            return (viewModel.blockPageCAInstalled, "Certificate installed")
         case .vpn:
             return (viewModel.vpnInstalled, "VPN configuration installed")
+        case .blockPage:
+            return (viewModel.blockPageCAInstalled, "Certificate installed")
         case .completion:
             return (false, "")
         }
@@ -400,9 +406,12 @@ struct MacOnboardingFlowView: View {
                 .buttonStyle(.borderedProminent)
             }
         case .blockPage:
-            if viewModel.hasCompletedBlockPage {
-                Button("Next") {
-                    viewModel.handleBlockPageNext()
+            // Only an installed certificate gets a plain Done. A Mac that skipped this step
+            // earlier still lands here when the user walks through setup, and should be able
+            // to install it rather than see nothing but Done.
+            if viewModel.blockPageCAInstalled {
+                Button("Done") {
+                    viewModel.handleBlockPageDoneTapped()
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
@@ -421,8 +430,8 @@ struct MacOnboardingFlowView: View {
             }
         case .vpn:
             if viewModel.vpnInstalled {
-                Button("Done") {
-                    viewModel.handleDoneTapped()
+                Button("Next") {
+                    viewModel.handleVPNNext()
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
