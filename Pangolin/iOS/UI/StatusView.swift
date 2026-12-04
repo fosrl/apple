@@ -246,27 +246,28 @@ struct StatusView: View {
 }
 
 extension View {
-    /// Horizontal margins for forms shown in the trailing half of the Duo split, so
-    /// content clears the divider. Applied to both edges so left and right padding match.
+    /// Extra leading margin for forms shown in the trailing half of the Duo split,
+    /// so content clears the divider. Leading only, as in the first Duo layout: the
+    /// horizontal version coincided with content running under the pane's nav bar.
     @ViewBuilder
     func splitPaneLeadingInset(_ enabled: Bool) -> some View {
         if enabled {
             self
-                .contentMargins(.horizontal, 20, for: .scrollContent)
-                .modifier(StatusHorizontalSectionMargins(length: 20))
+                .contentMargins(.leading, 20, for: .scrollContent)
+                .modifier(StatusLeadingSectionMargins(length: 20))
         } else {
             self
         }
     }
 }
 
-/// Insets Form/List sections horizontally (iOS 26+). No-op on older OS.
-private struct StatusHorizontalSectionMargins: ViewModifier {
+/// Insets Form/List sections from the leading edge (iOS 26+). No-op on older OS.
+private struct StatusLeadingSectionMargins: ViewModifier {
     let length: CGFloat
 
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
-            content.listSectionMargins(.horizontal, length)
+            content.listSectionMargins(.leading, length)
         } else {
             content
         }
