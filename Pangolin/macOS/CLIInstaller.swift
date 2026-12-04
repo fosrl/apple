@@ -176,27 +176,17 @@ final class CLIInstaller: ObservableObject {
     /// Runs a shell command as root. macOS shows its standard password prompt
     /// on behalf of this app.
     private static func runAsAdministrator(_ command: String) throws {
-        let escaped = command
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
-        let source = "do shell script \"\(escaped)\" with prompt "
-            + "\"Pangolin wants to install the Pangolin CLI.\" with administrator privileges"
-        guard let script = NSAppleScript(source: source) else {
-            throw CLIInstallError.message("Couldn't prepare the install command.")
-        }
-        var errorInfo: NSDictionary?
-        script.executeAndReturnError(&errorInfo)
-        guard let errorInfo else { return }
-
-        if (errorInfo[NSAppleScript.errorNumber] as? Int) == -128 {
+        do {
+            try AdministratorShell.run(command, prompt: "Pangolin wants to install the Pangolin CLI.")
+        } catch AdministratorShell.Failure.canceled {
             throw CLIInstallError.cancelled
+        } catch AdministratorShell.Failure.failed(let message) {
+            throw CLIInstallError.message(message)
         }
-        let message = errorInfo[NSAppleScript.errorMessage] as? String ?? "An unknown error occurred."
-        throw CLIInstallError.message(message)
     }
 
     private static func shellQuote(_ value: String) -> String {
-        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        AdministratorShell.quote(value)
     }
 
     // MARK: - Release
