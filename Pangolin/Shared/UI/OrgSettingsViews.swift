@@ -1,14 +1,9 @@
 import SwiftUI
 
-<<<<<<< HEAD
 /// Shown above the connection settings: whether the current org uses the settings for all
 /// organizations or its own, with a button to switch, and how many settings the org's
 /// administrator manages for the user's role. On macOS the button sits on the right like the
 /// settings below it; on iOS there isn't room, so it gets its own row under the text.
-=======
-/// Whether the current org is using the global settings or its own, shown above the settings,
-/// with the switch back to the global settings right under it.
->>>>>>> pan-1847-remote-restart
 struct OrgSettingsModeSection: View {
     @ObservedObject var configManager: ConfigManager
     @State private var confirmReset = false

@@ -221,7 +221,7 @@ struct ConnectionSettingsView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task {
-            await tunnelManager.pollClientSettings()
+            await tunnelManager.refreshClientSettings()
         }
         .sheet(isPresented: $showPrimaryDNSModal) {
             DNSServerModalView(
