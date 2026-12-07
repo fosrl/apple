@@ -58,6 +58,8 @@ struct GeneralSettingsView: View {
                         configManager: configManager,
                         tunnelManager: tunnelManager
                     )
+
+                    BlockPageTrustSection(manager: tunnelManager.blockPageTrust)
                 }
                 .formStyle(.grouped)
                 .scrollContentBackground(.hidden)

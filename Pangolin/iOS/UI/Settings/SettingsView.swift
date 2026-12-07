@@ -191,7 +191,7 @@ struct ConnectionSettingsView: View {
         .navigationTitle("Connection")
         .navigationBarTitleDisplayMode(.inline)
         .task {
-            await tunnelManager.refreshClientSettings()
+            await tunnelManager.pollClientSettings()
         }
     }
 }

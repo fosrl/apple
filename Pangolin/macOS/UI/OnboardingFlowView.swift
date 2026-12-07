@@ -2,12 +2,27 @@ import SwiftUI
 import AppKit
 import Combine
 
-/// macOS onboarding view model: welcome → privacy → system extension → VPN profile.
+/// macOS onboarding view model: welcome, privacy, system extension, VPN profile, block page
+/// certificate.
 final class MacOnboardingViewModel: ObservableObject {
+    /// The pages in order. currentIndex holds the raw value.
+    enum Step: Int {
+        case welcome
+        case privacy
+        case systemExtension
+        case vpn
+        case blockPage
+        /// Only shown when there are no accounts yet.
+        case completion
+    }
+
     @Published var isPresenting: Bool = false
     @Published var isInstallingSystemExtension: Bool = false
+    @Published var isInstallingBlockPageCA: Bool = false
     @Published var isInstallingVPN: Bool = false
     @Published var currentIndex: Int = 0
+
+    var currentStep: Step { Step(rawValue: currentIndex) ?? .completion }
 
     /// Prevents opening multiple onboarding windows when the menu bar view's task runs repeatedly.
     var hasOpenedOnboardingWindowThisSession: Bool = false
@@ -15,6 +30,9 @@ final class MacOnboardingViewModel: ObservableObject {
     @Published private(set) var hasSeenWelcome: Bool
     @Published private(set) var hasAcknowledgedPrivacy: Bool
     @Published private(set) var hasCompletedSystemExtension: Bool
+    /// The block page certificate is installed, or the user skipped that step.
+    @Published private(set) var hasCompletedBlockPage: Bool = false
+    @Published private(set) var blockPageCAInstalled: Bool = false
     @Published private(set) var vpnInstalled: Bool = false
 
     private let onboardingState: OnboardingStateManager
@@ -42,6 +60,10 @@ final class MacOnboardingViewModel: ObservableObject {
         hasAcknowledgedPrivacy = onboardingState.hasAcknowledgedPrivacy
         hasCompletedSystemExtension = onboardingState.hasCompletedSystemExtensionOnboarding
         vpnInstalled = await tunnelManager.isVPNProfileInstalled()
+        // Checked every time, not remembered, so a Mac upgraded from a version without this
+        // step, or one whose certificate was removed or is about to expire, comes back here.
+        blockPageCAInstalled = BlockPageCA.isInstalled()
+        hasCompletedBlockPage = blockPageCAInstalled || BlockPageCA.userOptedOut
 
         // If VPN profile is missing after prior onboarding, treat system extension
         // onboarding as incomplete so users are routed back through that step first.
@@ -53,20 +75,26 @@ final class MacOnboardingViewModel: ObservableObject {
         let needsWelcome = !hasSeenWelcome
         let needsPrivacy = !hasAcknowledgedPrivacy
         let needsSystemExtension = !hasCompletedSystemExtension
+        let needsBlockPage = !hasCompletedBlockPage
         let needsVPN = !vpnInstalled
 
-        isPresenting = needsWelcome || needsPrivacy || needsSystemExtension || needsVPN
+        isPresenting =
+            needsWelcome || needsPrivacy || needsSystemExtension || needsBlockPage || needsVPN
 
         if isPresenting {
+            let step: Step
             if needsWelcome {
-                currentIndex = 0
+                step = .welcome
             } else if needsPrivacy {
-                currentIndex = 1
+                step = .privacy
             } else if needsSystemExtension {
-                currentIndex = 2
+                step = .systemExtension
+            } else if needsVPN {
+                step = .vpn
             } else {
-                currentIndex = 3
+                step = .blockPage
             }
+            currentIndex = step.rawValue
         }
     }
 
@@ -103,6 +131,45 @@ final class MacOnboardingViewModel: ObservableObject {
         goToNextPage()
     }
 
+    /// Creates the block page certificate and installs it. macOS asks for an administrator's
+    /// password twice: once to save it where the tunnel reads it, once to trust it.
+    @MainActor
+    func handleBlockPageInstallTapped() async {
+        guard !isInstallingBlockPageCA else { return }
+        isInstallingBlockPageCA = true
+        defer { isInstallingBlockPageCA = false }
+
+        do {
+            try await BlockPageCA.install()
+        } catch BlockPageTrustError.canceled {
+            return
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "Pangolin could not install the block page certificate."
+            alert.informativeText = error.localizedDescription
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: "OK")
+            alert.runModal()
+            return
+        }
+        blockPageCAInstalled = true
+        hasCompletedBlockPage = true
+        await tunnelManager.blockPageTrust.setupInstalledCA()
+        finishSetup()
+    }
+
+    @MainActor
+    func handleBlockPageSkipTapped() {
+        BlockPageCA.userOptedOut = true
+        hasCompletedBlockPage = true
+        finishSetup()
+    }
+
+    @MainActor
+    func handleBlockPageDoneTapped() {
+        finishSetup()
+    }
+
     @MainActor
     func handleVPNInstallTapped() async {
         guard !isInstallingVPN else { return }
@@ -117,10 +184,16 @@ final class MacOnboardingViewModel: ObservableObject {
     }
 
     @MainActor
-    func handleDoneTapped() {
-        // On VPN step with no accounts: show completion page instead of closing
-        if currentIndex == 3, vpnInstalled, hasNoAccounts {
-            currentIndex = 4
+    func handleVPNNext() {
+        goToNextPage()
+    }
+
+    /// The block page step is the last one: with no accounts yet, show the completion page
+    /// instead of closing.
+    @MainActor
+    private func finishSetup() {
+        if hasNoAccounts {
+            currentIndex = Step.completion.rawValue
             return
         }
         isPresenting = false
@@ -130,7 +203,7 @@ final class MacOnboardingViewModel: ObservableObject {
 
     @MainActor
     func goToNextPage() {
-        currentIndex = min(currentIndex + 1, 4)
+        currentIndex = min(currentIndex + 1, Step.completion.rawValue)
     }
 
     @MainActor
@@ -157,7 +230,11 @@ struct MacOnboardingFlowView: View {
     @ObservedObject var viewModel: MacOnboardingViewModel
     @Environment(\.colorScheme) private var colorScheme
 
-    private var stepCount: Int { viewModel.currentIndex == 4 ? 5 : 4 }
+    private var stepCount: Int {
+        viewModel.currentStep == .completion
+            ? MacOnboardingViewModel.Step.completion.rawValue + 1
+            : MacOnboardingViewModel.Step.completion.rawValue
+    }
 
     /// Onboarding background: dark #161618, light #FDFDFD
     private var windowBackgroundColor: Color {
@@ -190,22 +267,24 @@ struct MacOnboardingFlowView: View {
 
                 // Page content
                 Group {
-                    switch viewModel.currentIndex {
-                    case 0:
+                    switch viewModel.currentStep {
+                    case .welcome:
                         MacOnboardingWelcomePageContent(isCompleted: viewModel.hasSeenWelcome)
-                    case 1:
+                    case .privacy:
                         MacOnboardingPrivacyPageContent(isAcknowledged: viewModel.hasAcknowledgedPrivacy)
-                    case 2:
+                    case .systemExtension:
                         MacOnboardingSystemExtensionPageContent(
                             isCompleted: viewModel.hasCompletedSystemExtension,
                             isInstalling: viewModel.isInstallingSystemExtension
                         )
-                    case 3:
+                    case .vpn:
                         MacOnboardingVPNPageContent(
                             vpnInstalled: viewModel.vpnInstalled,
                             isInstalling: viewModel.isInstallingVPN
                         )
-                    default:
+                    case .blockPage:
+                        MacOnboardingBlockPagePageContent()
+                    case .completion:
                         MacOnboardingCompletionPageContent()
                     }
                 }
@@ -216,7 +295,7 @@ struct MacOnboardingFlowView: View {
                 HStack(alignment: .center) {
                     footerConfirmationText
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    if viewModel.currentIndex > 0 && viewModel.currentIndex < 4 {
+                    if viewModel.currentStep != .welcome && viewModel.currentStep != .completion {
                         Button("Back") {
                             viewModel.goToPreviousPage()
                         }
@@ -282,36 +361,38 @@ struct MacOnboardingFlowView: View {
     }
 
     private var footerConfirmationState: (show: Bool, message: String) {
-        switch viewModel.currentIndex {
-        case 0:
+        switch viewModel.currentStep {
+        case .welcome:
             return (viewModel.hasSeenWelcome, "You've completed this step")
-        case 1:
+        case .privacy:
             return (viewModel.hasAcknowledgedPrivacy, "You've already confirmed this step")
-        case 2:
+        case .systemExtension:
             return (viewModel.hasCompletedSystemExtension, "System extension installed")
-        case 3:
+        case .vpn:
             return (viewModel.vpnInstalled, "VPN configuration installed")
-        default:
+        case .blockPage:
+            return (viewModel.blockPageCAInstalled, "Certificate installed")
+        case .completion:
             return (false, "")
         }
     }
 
     @ViewBuilder
     private var primaryButton: some View {
-        switch viewModel.currentIndex {
-        case 0:
+        switch viewModel.currentStep {
+        case .welcome:
             Button("Next") {
                 viewModel.handleWelcomeContinue()
             }
             .buttonStyle(.borderedProminent)
             .keyboardShortcut(.defaultAction)
-        case 1:
+        case .privacy:
             Button(viewModel.hasAcknowledgedPrivacy ? "Next" : "I understand") {
                 viewModel.handlePrivacyAcknowledge()
             }
             .buttonStyle(.borderedProminent)
             .keyboardShortcut(.defaultAction)
-        case 2:
+        case .systemExtension:
             if viewModel.hasCompletedSystemExtension {
                 Button("Next") {
                     viewModel.handleSystemExtensionNext()
@@ -324,10 +405,33 @@ struct MacOnboardingFlowView: View {
                 }
                 .buttonStyle(.borderedProminent)
             }
-        case 3:
-            if viewModel.vpnInstalled {
+        case .blockPage:
+            // Only an installed certificate gets a plain Done. A Mac that skipped this step
+            // earlier still lands here when the user walks through setup, and should be able
+            // to install it rather than see nothing but Done.
+            if viewModel.blockPageCAInstalled {
                 Button("Done") {
-                    viewModel.handleDoneTapped()
+                    viewModel.handleBlockPageDoneTapped()
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+            } else if viewModel.isInstallingBlockPageCA {
+                ProgressView().controlSize(.small)
+            } else {
+                HStack(spacing: 8) {
+                    Button("Skip") {
+                        viewModel.handleBlockPageSkipTapped()
+                    }
+                    Button("Install Certificate") {
+                        Task { await viewModel.handleBlockPageInstallTapped() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            }
+        case .vpn:
+            if viewModel.vpnInstalled {
+                Button("Next") {
+                    viewModel.handleVPNNext()
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
@@ -337,7 +441,7 @@ struct MacOnboardingFlowView: View {
                 }
                 .buttonStyle(.borderedProminent)
             }
-        default:
+        case .completion:
             Button("Done") {
                 viewModel.handleCompletionDoneTapped()
             }
@@ -485,6 +589,48 @@ private struct MacOnboardingSystemExtensionPageContent: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.top, 8)
+    }
+}
+
+// MARK: - Block Page Certificate Page (content only)
+
+private struct MacOnboardingBlockPagePageContent: View {
+    var body: some View {
+        VStack {
+            Spacer(minLength: 24)
+
+            Image(systemName: "checkmark.shield")
+                .font(.system(size: 44))
+                .foregroundColor(.accentColor)
+                .padding(.bottom, 24)
+
+            Text("Install the Pangolin Certificate")
+                .font(.title2.weight(.semibold))
+                .multilineTextAlignment(.center)
+                .padding(.bottom, 8)
+
+            VStack(spacing: 8) {
+                Text(
+                    "Some Pangolin features need this Mac to trust a certificate that Pangolin creates for this Mac only. For example, when your administrator blocks a website, Pangolin uses it to show a page explaining why instead of an error."
+                )
+                Text(
+                    "macOS will ask for an administrator's password twice: once to add the certificate and once to trust it."
+                )
+            }
+            .font(.body)
+            .foregroundColor(.secondary)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal)
+
+            Spacer()
+
+            Text("You can skip this and install it later in Settings > General, but some features won't work until you do.")
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal)
+            Spacer().frame(minHeight: 16)
+        }
     }
 }
 
