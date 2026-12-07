@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sync"
+	"syscall"
 
 	dnsOverride "github.com/fosrl/olm/dns/override"
 	olmpkg "github.com/fosrl/olm/olm"
@@ -57,6 +58,16 @@ var (
 	tunnelMutex   sync.Mutex
 	olm           *olmpkg.Olm
 	olmContext    context.Context
+
+	// tunnelGeneration increases on every start and restart, so the goroutine
+	// of a tunnel that was replaced does not mark the new one as stopped.
+	tunnelGeneration uint64
+
+	// hostTunFD is the utun descriptor the network extension owns for its
+	// whole lifetime. olm always gets a dup of it, because olm closes its
+	// descriptor when the tunnel stops; keeping the original lets a restart
+	// hand olm a fresh dup of the same interface. 0 when there is none.
+	hostTunFD int
 )
 
 // olmVersionOverride is the version of the github.com/fosrl/olm module this
@@ -96,6 +107,7 @@ func initOlm(configJSON *C.char) *C.char {
 		// block page CA to the trust store; the app does that (see
 		// BlockPageTrustManager) and tells olm to check again.
 		BlockPageTrustByHost: true,
+		OnRestart:            restartTunnel,
 	}
 
 	// Initialize OLM with context and GlobalConfig
@@ -153,15 +165,26 @@ func startTunnel(fd C.int, configJSON *C.char) *C.char {
 		return C.CString("Error: Tunnel already running")
 	}
 
-	tunnelRunning = true
-
 	// Parse JSON configuration
 	configStr := C.GoString(configJSON)
 	var config StartTunnelConfig
 	if err := json.Unmarshal([]byte(configStr), &config); err != nil {
 		appLogger.Error("Failed to parse tunnel config JSON: %v", err)
-		tunnelRunning = false
 		return C.CString(fmt.Sprintf("Error: Failed to parse config JSON: %v", err))
+	}
+
+	// fd is 0 when Swift could not discover the utun descriptor; olm then
+	// gets 0 as before and a restart is not possible.
+	closeHostTunFD()
+	olmFD := 0
+	if fd > 0 {
+		dup, err := syscall.Dup(int(fd))
+		if err != nil {
+			appLogger.Error("Failed to duplicate tunnel file descriptor %d: %v", int(fd), err)
+			return C.CString(fmt.Sprintf("Error: Failed to duplicate tunnel file descriptor: %v", err))
+		}
+		hostTunFD = int(fd)
+		olmFD = dup
 	}
 
 	// Create OLM Config with tunnel parameters
@@ -173,7 +196,7 @@ func startTunnel(fd C.int, configJSON *C.char) *C.char {
 		Holepunch:                         config.Holepunch,
 		PingIntervalDuration:              time.Duration(config.PingIntervalSeconds) * time.Second,
 		PingTimeoutDuration:               time.Duration(config.PingTimeoutSeconds) * time.Second,
-		FileDescriptorTun:                 uint32(fd),
+		FileDescriptorTun:                 uint32(olmFD),
 		UserToken:                         config.UserToken,
 		OverrideDNS:                       config.OverrideDNS,
 		TunnelDNS:                         config.TunnelDNS,
@@ -198,18 +221,79 @@ func startTunnel(fd C.int, configJSON *C.char) *C.char {
 
 	// Start OLM tunnel with config
 	appLogger.Info("Starting OLM tunnel...")
-	go func() {
-		olm.StartTunnel(tunnelConfig)
-		appLogger.Info("OLM tunnel stopped")
-
-		// Update tunnel state when OLM stops
-		tunnelMutex.Lock()
-		tunnelRunning = false
-		tunnelMutex.Unlock()
-	}()
+	tunnelRunning = true
+	runTunnelLocked(tunnelConfig)
 
 	appLogger.Debug("Start tunnel completed successfully")
 	return C.CString("Tunnel started")
+}
+
+// runTunnelLocked starts olm's tunnel on its own goroutine as a new
+// generation. Must be called with tunnelMutex held.
+func runTunnelLocked(config olmpkg.TunnelConfig) {
+	tunnelGeneration++
+	generation := tunnelGeneration
+	go func() {
+		olm.StartTunnel(config)
+		appLogger.Info("OLM tunnel stopped")
+
+		// Update tunnel state when OLM stops, unless it was replaced by a
+		// restart in the meantime.
+		tunnelMutex.Lock()
+		if tunnelGeneration == generation {
+			tunnelRunning = false
+		}
+		tunnelMutex.Unlock()
+	}()
+}
+
+// restartTunnel is olm's OnRestart hook, called when the server asks the
+// client to restart its connection. The network extension keeps running and
+// keeps its utun interface; olm is stopped and started again on a fresh dup
+// of the same descriptor. Network settings are cleared by the stop and
+// re-applied by the extension's settings poller once olm registers again.
+func restartTunnel() {
+	tunnelMutex.Lock()
+	defer tunnelMutex.Unlock()
+
+	if !tunnelRunning {
+		appLogger.Info("Ignoring restart request: tunnel is not running")
+		return
+	}
+	if hostTunFD <= 0 {
+		appLogger.Warn("Ignoring restart request: no tunnel file descriptor to restart on")
+		return
+	}
+
+	appLogger.Info("Restarting tunnel at the server's request")
+
+	// Read before stopping: StopTunnel clears the gateway status it uses.
+	config := olm.RestartTunnelConfig(0)
+
+	if err := olm.StopTunnel(); err != nil {
+		appLogger.Error("Failed to stop tunnel for restart: %v", err)
+	}
+
+	dup, err := syscall.Dup(hostTunFD)
+	if err != nil {
+		appLogger.Error("Failed to duplicate tunnel file descriptor for restart: %v", err)
+		tunnelRunning = false
+		return
+	}
+	config.FileDescriptorTun = uint32(dup)
+
+	runTunnelLocked(config)
+}
+
+// closeHostTunFD closes the extension's original utun descriptor once olm no
+// longer needs it, matching what happened before olm was given a dup (olm
+// closed the original when the tunnel stopped). Must be called with
+// tunnelMutex held.
+func closeHostTunFD() {
+	if hostTunFD > 0 {
+		_ = syscall.Close(hostTunFD)
+		hostTunFD = 0
+	}
 }
 
 //export stopTunnel
@@ -221,6 +305,7 @@ func stopTunnel() *C.char {
 
 	// Check if tunnel is not running
 	if !tunnelRunning {
+		closeHostTunFD()
 		appLogger.Warn("Tunnel is not running")
 		return C.CString("Error: Tunnel not running")
 	}
@@ -228,6 +313,7 @@ func stopTunnel() *C.char {
 	// Stop OLM tunnel
 	_ = olm.StopTunnel()
 	_ = olm.StopApi()
+	closeHostTunFD()
 
 	tunnelRunning = false
 	appLogger.Debug("Tunnel stopped successfully")

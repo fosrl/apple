@@ -1121,14 +1121,20 @@ class TunnelManager: NSObject, ObservableObject {
         }
     }
 
+    /// How often the server's settings are re-fetched while Settings is on screen.
+    static let clientSettingsPollInterval: Duration = .seconds(10)
+
     /// Fetches the settings the current org's server manages and applies them. Runs on every
-    /// connect and when Settings opens. If the server can't be reached the last fetched
-    /// settings keep applying.
+    /// connect and when Settings opens or polls. If the server can't be reached the last
+    /// fetched settings keep applying. Nothing is saved or published when they haven't changed,
+    /// so polling doesn't rewrite the account file or redraw the views.
     func refreshClientSettings() async {
         guard let org = authManager.currentOrg, let userId = accountManager.activeAccount?.userId
         else {
             await MainActor.run {
-                configManager.setActiveOrg(id: nil, name: nil, serverSettings: nil)
+                if configManager.activeOrgId != nil || configManager.serverSettings != nil {
+                    configManager.setActiveOrg(id: nil, name: nil, serverSettings: nil)
+                }
             }
             return
         }
@@ -1136,8 +1142,10 @@ class TunnelManager: NSObject, ObservableObject {
         do {
             let settings = try await authManager.apiClient.getMyClientSettings(orgId: org.orgId)
             await MainActor.run {
-                accountManager.setServerSettings(
-                    userId: userId, orgId: org.orgId, settings: settings)
+                if accountManager.getServerSettings(userId: userId, orgId: org.orgId) != settings {
+                    accountManager.setServerSettings(
+                        userId: userId, orgId: org.orgId, settings: settings)
+                }
             }
         } catch {
             os_log(
@@ -1146,10 +1154,23 @@ class TunnelManager: NSObject, ObservableObject {
         }
 
         await MainActor.run {
-            configManager.setActiveOrg(
-                id: org.orgId, name: org.name,
-                serverSettings: accountManager.getServerSettings(userId: userId, orgId: org.orgId))
+            let server = accountManager.getServerSettings(userId: userId, orgId: org.orgId)
+            guard configManager.activeOrgId != org.orgId || configManager.activeOrgName != org.name
+                || configManager.serverSettings != server
+            else { return }
+            configManager.setActiveOrg(id: org.orgId, name: org.name, serverSettings: server)
             reloadSavedExitNode()
+        }
+    }
+
+    /// Keeps the server's settings fresh for as long as the calling task lives. Settings runs
+    /// this from `.task`, so it starts when the page appears and is cancelled when it goes away.
+    /// Changes land in `configManager.serverSettings`, which the page observes, so it updates
+    /// live.
+    func pollClientSettings() async {
+        while !Task.isCancelled {
+            await refreshClientSettings()
+            try? await Task.sleep(for: Self.clientSettingsPollInterval)
         }
     }
 
