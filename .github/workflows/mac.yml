@@ -1,0 +1,161 @@
+name: macOS release
+
+# On a mac-X.Y.Z (or mac-X.Y.Z-rc.N) tag, builds, signs and notarizes the
+# macOS app on the self-hosted Mac mini, packages it into the DMG with DMG
+# Canvas, notarizes the DMG, signs it for Sparkle and makes the appcast, then
+# attaches the DMG and appcast to a draft GitHub release for the tag.
+# scripts/release/build-mac.sh does the build; docs/release-ci.md covers the
+# runner and how to release.
+#
+# Runner: self-hosted, labels [self-hosted, macOS, ARM64, pangolin-release].
+#
+# Repository secrets and variables (Settings > Secrets and variables > Actions):
+#   secrets   ASC_API_KEY_P8          App Store Connect API key (.p8 contents)
+#             SPARKLE_ED_PRIVATE_KEY  Sparkle EdDSA private key (generate_keys -x)
+#             CI_KEYCHAIN_PASSWORD    optional, only for a separate signing keychain
+#   variables ASC_KEY_ID, ASC_ISSUER_ID
+#             XCODE_PATH (optional, default /Applications/Xcode.app)
+#
+# After publishing the release, upload appcast.xml to the update server as
+# /mac-client/appcast.xml (https://static.pangolin.net/mac-client/appcast.xml).
+# Not for -rc releases: Sparkle would offer the release candidate to everyone.
+
+on:
+  push:
+    tags:
+      - "mac-[0-9]+.[0-9]+.[0-9]+"
+      - "mac-[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build (mac-X.Y.Z or mac-X.Y.Z-rc.N)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  check:
+    name: Check version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      marketing_version: ${{ steps.version.outputs.marketing_version }}
+      build_number: ${{ steps.version.outputs.build_number }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Versions from the tag
+        id: version
+        run: |
+          scripts/release/version.sh "$TAG" mac | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    name: Build, sign and notarize
+    needs: check
+    if: ${{ github.repository == 'fosrl/apple' }}
+    runs-on: [self-hosted, macOS, ARM64, pangolin-release]
+    timeout-minutes: 120
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      MARKETING_VERSION: ${{ needs.check.outputs.marketing_version }}
+      BUILD_NUMBER: ${{ needs.check.outputs.build_number }}
+      ASC_KEY_ID: ${{ vars.ASC_KEY_ID || secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ vars.ASC_ISSUER_ID || secrets.ASC_ISSUER_ID }}
+      DEVELOPER_DIR: ${{ vars.XCODE_PATH || '/Applications/Xcode.app' }}/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: PangolinGo/go.mod
+          cache-dependency-path: PangolinGo/go.sum
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          go version
+          sw_vers
+
+      - name: Check signing keychain
+        env:
+          CI_KEYCHAIN_PASSWORD: ${{ secrets.CI_KEYCHAIN_PASSWORD }}
+        run: scripts/release/unlock-keychain.sh
+
+      - name: Write App Store Connect API key
+        env:
+          ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
+        run: |
+          set -eu
+          if [ -z "$ASC_API_KEY_P8" ] || [ -z "$ASC_KEY_ID" ] || [ -z "$ASC_ISSUER_ID" ]; then
+            echo "ASC_API_KEY_P8, ASC_KEY_ID and ASC_ISSUER_ID must be set in the repository secrets and variables" >&2
+            exit 1
+          fi
+          key="$RUNNER_TEMP/AuthKey_${ASC_KEY_ID}.p8"
+          (umask 077; printf '%s\n' "$ASC_API_KEY_P8" > "$key")
+          echo "ASC_KEY_PATH=$key" >> "$GITHUB_ENV"
+
+      - name: Build release
+        env:
+          WORK_DIR: ${{ runner.temp }}/release-mac
+          OUT_DIR: ${{ runner.temp }}/out
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+        run: |
+          set -eu
+          if [ -z "$SPARKLE_ED_PRIVATE_KEY" ]; then
+            echo "SPARKLE_ED_PRIVATE_KEY must be set in the repository secrets and variables" >&2
+            exit 1
+          fi
+          scripts/release/build-mac.sh
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac-release
+          path: |
+            ${{ runner.temp }}/out/Pangolin_Installer_*.dmg
+            ${{ runner.temp }}/out/Pangolin_Installer_*.dmg.sha256
+            ${{ runner.temp }}/out/appcast.xml
+          if-no-files-found: error
+
+      - name: Clean up
+        if: ${{ always() }}
+        run: |
+          rm -f "$RUNNER_TEMP"/AuthKey_*.p8
+          rm -rf "$RUNNER_TEMP/release-mac" "$RUNNER_TEMP/out"
+          scripts/release/unlock-keychain.sh --lock || true
+
+  release:
+    name: Draft release
+    needs: [check, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mac-release
+          path: out
+
+      - uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+        with:
+          tag_name: ${{ env.TAG }}
+          draft: true
+          prerelease: ${{ needs.check.outputs.prerelease == 'true' }}
+          fail_on_unmatched_files: true
+          files: |
+            out/Pangolin_Installer_*.dmg
+            out/Pangolin_Installer_*.dmg.sha256
+            out/appcast.xml
