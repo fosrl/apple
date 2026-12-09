@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/fosrl/newt v1.22.0
-	github.com/fosrl/olm v1.11.0
+	github.com/fosrl/olm v1.11.1
 )
 
 require (
