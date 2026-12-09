@@ -17,6 +17,11 @@ name: iOS release
 #
 # App Store Connect needs a numeric version, so an -rc.N tag uploads version
 # X.Y.Z with a lower build number than the final X.Y.Z (see version.sh).
+#
+# Dry run: Actions > iOS release > Run workflow, tick "dry run". It builds the
+# branch you run it from (the tag only sets the version and needn't exist),
+# archives and signs it for the App Store, and attaches the .ipa to the run,
+# without uploading to App Store Connect or drafting a release.
 
 on:
   push:
@@ -26,9 +31,14 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing tag to build (ios-X.Y.Z or ios-X.Y.Z-rc.N)"
+        description: "Tag to build (ios-X.Y.Z or ios-X.Y.Z-rc.N); for a dry run it only sets the version"
         required: true
         type: string
+      dry_run:
+        description: "Dry run: build and sign the .ipa only (no App Store Connect upload, no release)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -52,7 +62,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ inputs.dry_run && github.sha || env.TAG }}
 
       - name: Versions from the tag
         id: version
@@ -60,7 +70,7 @@ jobs:
           scripts/release/version.sh "$TAG" ios | tee -a "$GITHUB_OUTPUT"
 
   build:
-    name: Archive and upload to App Store Connect
+    name: ${{ inputs.dry_run && 'Archive and export (dry run)' || 'Archive and upload to App Store Connect' }}
     needs: check
     if: ${{ github.repository == 'fosrl/apple' }}
     runs-on: [self-hosted, macOS, ARM64, pangolin-release]
@@ -74,7 +84,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ inputs.dry_run && github.sha || env.TAG }}
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -105,21 +115,32 @@ jobs:
           (umask 077; printf '%s\n' "$ASC_API_KEY_P8" > "$key")
           echo "ASC_KEY_PATH=$key" >> "$GITHUB_ENV"
 
-      - name: Archive and upload
+      - name: ${{ inputs.dry_run && 'Archive and export .ipa (dry run)' || 'Archive and upload' }}
         env:
           WORK_DIR: ${{ runner.temp }}/release-ios
+          OUT_DIR: ${{ runner.temp }}/out-ios
+          UPLOAD: ${{ inputs.dry_run && '0' || '1' }}
         run: scripts/release/build-ios.sh
+
+      - if: ${{ inputs.dry_run }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-dry-run
+          path: ${{ runner.temp }}/out-ios/*.ipa
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Clean up
         if: ${{ always() }}
         run: |
           rm -f "$RUNNER_TEMP"/AuthKey_*.p8
-          rm -rf "$RUNNER_TEMP/release-ios"
+          rm -rf "$RUNNER_TEMP/release-ios" "$RUNNER_TEMP/out-ios"
           scripts/release/unlock-keychain.sh --lock || true
 
   release:
     name: Draft release
     needs: [check, build]
+    if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
