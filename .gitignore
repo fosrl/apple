@@ -14,7 +14,13 @@ DerivedData/
 *.xcscmblueprint
 xcuserdata/
 *.xccheckout
-*.xcodeproj/project.xcworkspace/
+# The workspace is ignored except its package pins (Package.resolved), which
+# CI builds with (-disableAutomaticPackageResolution).
+*.xcodeproj/project.xcworkspace/*
+!*.xcodeproj/project.xcworkspace/contents.xcworkspacedata
+!*.xcodeproj/project.xcworkspace/xcshareddata/
+*.xcodeproj/project.xcworkspace/xcshareddata/*
+!*.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/
 !default.xcworkspace/
 
 # Xcode workspace settings (often user-specific)
@@ -24,7 +30,6 @@ xcuserdata/
 /.build/
 Packages/
 Package.pins
-Package.resolved
 
 ## CocoaPods (if used)
 Pods/
