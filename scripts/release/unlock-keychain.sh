@@ -58,16 +58,31 @@ if [[ $found == 0 ]]; then
   security list-keychains -d user -s "$kc" ${listed[@]+"${listed[@]}"}
 fi
 
-# A locked keychain fails here instead of hanging on a password prompt later.
-if ! security show-keychain-info "$kc" >/dev/null 2>&1; then
-  echo "Keychain $kc is locked. Log the runner user in (automatic login), or" >&2
-  echo "set CI_KEYCHAIN_PASSWORD. See docs/release-ci.md." >&2
-  exit 1
-fi
-
 echo "Signing identities in $kc:"
 security find-identity -v -p codesigning "$kc"
-if ! security find-identity -v -p codesigning "$kc" | grep -q "Developer ID Application"; then
+identity=$(security find-identity -v -p codesigning "$kc" | awk '/"Developer ID Application/ {print $2; exit}')
+if [[ -z $identity ]]; then
   echo "No Developer ID Application identity in $kc" >&2
   exit 1
 fi
+
+# Sign a scratch file with the identity: this fails (within a minute, instead
+# of hanging on a prompt) if the keychain is locked or the key isn't usable.
+probe_dir=$(mktemp -d)
+trap 'rm -rf "$probe_dir"' EXIT
+cp /usr/bin/true "$probe_dir/probe"
+if ! perl -e 'alarm shift; exec @ARGV' 60 \
+  codesign --force --sign "$identity" --timestamp=none --keychain "$kc" "$probe_dir/probe" >"$probe_dir/log" 2>&1; then
+  cat "$probe_dir/log" >&2
+  session=$(launchctl managername 2>/dev/null || echo unknown)
+  echo >&2
+  echo "Can't sign with $identity from $kc (launchd session: $session)." >&2
+  echo "The keychain is locked, or codesign isn't allowed to use the key. On the Mac's" >&2
+  echo "desktop, run: security unlock-keychain $kc" >&2
+  echo "and the set-key-partition-list command from docs/release-ci.md §2.4, or set" >&2
+  echo "CI_KEYCHAIN_PASSWORD. If the session isn't Aqua, the runner was started outside" >&2
+  echo "the desktop session (e.g. over SSH): reboot with automatic login." >&2
+  exit 1
+fi
+
+echo "Signing works with $identity."
