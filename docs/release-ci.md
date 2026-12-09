@@ -348,7 +348,15 @@ on another Mac, check it opens without Gatekeeper warnings, install it, and
 confirm the system extension loads. Delete the draft release (and the tag) if
 you don't need them.
 
-For iOS, an `ios-X.Y.Z-rc.N` tag uploads a build to TestFlight (as version
+For iOS, start with a **dry run**: **Actions → iOS release → Run workflow**
+from `main`, enter a tag such as `ios-0.16.0-rc.1` (it only sets the version
+and doesn't need to exist) and tick **dry run**. It archives and signs the app
+for the App Store and attaches the `.ipa` to the run as `ios-dry-run`, without
+uploading anything or drafting a release. Xcode may create signing
+certificates or profiles in the developer account the first time; that is all
+it changes.
+
+After that, an `ios-X.Y.Z-rc.N` tag uploads a build to TestFlight (as version
 `X.Y.Z`, with a build number below the final release's).
 
 ---
