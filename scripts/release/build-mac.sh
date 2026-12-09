@@ -129,11 +129,19 @@ else
   "$dmgbuild_python" -m venv "$work/dmgbuild-venv"
   "$work/dmgbuild-venv/bin/python" -m pip install --quiet --disable-pip-version-check \
     --require-hashes --only-binary=:all: -r scripts/release/dmg/requirements.txt
+  # Build a writable image, give it DMG Canvas's Finder layout (see
+  # scripts/release/dmg/settings.py for why), then compress it.
   "$work/dmgbuild-venv/bin/dmgbuild" \
     -s scripts/release/dmg/settings.py \
     -D app="$app" \
     -D volume_icon="$root/scripts/release/dmg/VolumeIcon.icns" \
-    "Pangolin Installer" "$dmg"
+    -D format=UDRW \
+    "Pangolin Installer" "$work/installer-rw.dmg"
+  mkdir -p "$work/installer-mnt"
+  hdiutil attach "$work/installer-rw.dmg" -nobrowse -noautoopen -mountpoint "$work/installer-mnt" >/dev/null
+  cp scripts/release/dmg/DS_Store "$work/installer-mnt/.DS_Store"
+  hdiutil detach "$work/installer-mnt" -quiet
+  hdiutil convert "$work/installer-rw.dmg" -format ULFO -o "$dmg" -quiet
   codesign --sign "$identity" --timestamp "$dmg"
 fi
 codesign --verify --verbose=2 "$dmg"
