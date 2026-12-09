@@ -19,7 +19,10 @@ set -euo pipefail
 #   NOTARIZE             set to 0 to skip notarization (local dry run)
 #   WORK_DIR             scratch directory (default .tmp/release-mac)
 #   OUT_DIR              where the DMG and appcast go (default build/release)
+#   DMG_TOOL             dmgcanvas (default; DMG Canvas and its template) or
+#                        dmgbuild (scripts/release/dmg/settings.py; used by CI)
 #   DMGCANVAS            path to the dmgcanvas tool
+#   DMGBUILD_PYTHON      Python for dmgbuild (default /usr/bin/python3, Xcode's)
 
 cd "$(dirname "$0")/../.."
 root=$PWD
@@ -33,15 +36,31 @@ repo=${GITHUB_REPOSITORY:-fosrl/apple}
 notarize=${NOTARIZE:-1}
 work=${WORK_DIR:-$root/.tmp/release-mac}
 out=${OUT_DIR:-$root/build/release}
+dmg_tool=${DMG_TOOL:-dmgcanvas}
 dmgcanvas=${DMGCANVAS:-/Applications/DMG Canvas.app/Contents/Resources/dmgcanvas}
+dmgbuild_python=${DMGBUILD_PYTHON:-/usr/bin/python3}
 
 group() { [[ -n ${GITHUB_ACTIONS:-} ]] && echo "::group::$*" || echo "==> $*"; }
 endgroup() { [[ -n ${GITHUB_ACTIONS:-} ]] && echo "::endgroup::" || true; }
 
-if [[ ! -x $dmgcanvas ]]; then
-  echo "dmgcanvas not found at $dmgcanvas (install DMG Canvas or set DMGCANVAS)" >&2
-  exit 1
-fi
+case $dmg_tool in
+  dmgcanvas)
+    if [[ ! -x $dmgcanvas ]]; then
+      echo "dmgcanvas not found at $dmgcanvas (install DMG Canvas, set DMGCANVAS, or use DMG_TOOL=dmgbuild)" >&2
+      exit 1
+    fi
+    ;;
+  dmgbuild)
+    if [[ ! -x $dmgbuild_python ]]; then
+      echo "Python not found at $dmgbuild_python (set DMGBUILD_PYTHON)" >&2
+      exit 1
+    fi
+    ;;
+  *)
+    echo "Unknown DMG_TOOL: $dmg_tool (expected dmgcanvas or dmgbuild)" >&2
+    exit 1
+    ;;
+esac
 
 # make clean empties .tmp, so it runs before the scratch directory is made.
 group "Go library (macOS universal)"
@@ -94,15 +113,29 @@ if [[ $notarize == 1 ]]; then
   endgroup
 fi
 
-group "DMG"
+group "DMG ($dmg_tool)"
 # Sign the DMG with the same certificate that signed the app: its SHA-1 is
 # the identity dmgcanvas and codesign take.
 codesign -d --extract-certificates="$work/cert" "$app" 2>/dev/null
 identity=$(shasum -a 1 "$work/cert0" | awk '{print toupper($1)}')
 rm -f "$dmg"
-"$dmgcanvas" Pangolin_Installer.dmgcanvas "$dmg" \
-  -setFilePath Pangolin.app "$app" \
-  -identity "$identity"
+if [[ $dmg_tool == dmgcanvas ]]; then
+  "$dmgcanvas" Pangolin_Installer.dmgcanvas "$dmg" \
+    -setFilePath Pangolin.app "$app" \
+    -identity "$identity"
+else
+  # A throwaway virtualenv with the hash-pinned dmgbuild; nothing is installed
+  # system-wide.
+  "$dmgbuild_python" -m venv "$work/dmgbuild-venv"
+  "$work/dmgbuild-venv/bin/python" -m pip install --quiet --disable-pip-version-check \
+    --require-hashes --only-binary=:all: -r scripts/release/dmg/requirements.txt
+  "$work/dmgbuild-venv/bin/dmgbuild" \
+    -s scripts/release/dmg/settings.py \
+    -D app="$app" \
+    -D volume_icon="$root/scripts/release/dmg/VolumeIcon.icns" \
+    "Pangolin Installer" "$dmg"
+  codesign --sign "$identity" --timestamp "$dmg"
+fi
 codesign --verify --verbose=2 "$dmg"
 endgroup
 

@@ -6,7 +6,7 @@ Xcode on macOS. The workflows do the same steps as releasing by hand:
 
 | Workflow | Trigger | Runs on | Does |
 |---|---|---|---|
-| `.github/workflows/mac.yml` | tag `mac-X.Y.Z` / `mac-X.Y.Z-rc.N` | Mac mini | Go library, archive, Developer ID export, notarize app, DMG (DMG Canvas), notarize DMG, Sparkle signature, `appcast.xml`, draft GitHub release |
+| `.github/workflows/mac.yml` | tag `mac-X.Y.Z` / `mac-X.Y.Z-rc.N` | Mac mini | Go library, archive, Developer ID export, notarize app, DMG (dmgbuild), notarize DMG, Sparkle signature, `appcast.xml`, draft GitHub release |
 | `.github/workflows/ios.yml` | tag `ios-X.Y.Z` / `ios-X.Y.Z-rc.N` | Mac mini | Go library, archive, upload to App Store Connect (TestFlight), draft GitHub release |
 | `.github/workflows/test.yml` | pull requests, pushes to `main`/`dev` | GitHub-hosted macOS | `go vet`, unsigned macOS and iOS builds |
 
@@ -117,7 +117,7 @@ two searched keychains ("ambiguous").
 ### 2.1 Keep it on, awake and logged in
 
 The runner runs as a LaunchAgent in your login session (codesign, the
-keychain and DMG Canvas need a logged-in user), so the Mac must log you in by
+keychain and disk images need a logged-in user), so the Mac must log you in by
 itself and never sleep.
 
 ```sh
@@ -157,14 +157,19 @@ without `sudo`.
 Go needs no install: the workflows install the version in
 `PangolinGo/go.mod` with `actions/setup-go`.
 
-### 2.3 DMG Canvas
+### 2.3 The DMG: nothing to install
 
-Copy `DMG Canvas.app` to `/Applications` if it isn't there, open it once and
-register it (or from the command line):
+CI builds the installer DMG with [dmgbuild](https://github.com/dmgbuild/dmgbuild),
+not DMG Canvas. Each run makes a throwaway Python environment with Xcode's
+`/usr/bin/python3` and installs the hash-pinned packages in
+`scripts/release/dmg/requirements.txt` into it, so the mini needs nothing
+beyond Xcode and internet access to PyPI.
 
-```sh
-"/Applications/DMG Canvas.app/Contents/Resources/dmgcanvas" register "<Licensed to>" "<License key>"
-```
+`scripts/release/dmg/settings.py` reproduces the layout of
+`Pangolin_Installer.dmgcanvas` (window size, icon size and positions, volume
+icon). DMG Canvas is still the default for builds by hand
+(`scripts/release/build-mac.sh` without `DMG_TOOL`); if you change the layout
+in DMG Canvas, make the same change in `settings.py`.
 
 ### 2.4 The Developer ID identity in your login keychain
 
@@ -260,7 +265,7 @@ notarizing or uploading anything:
 
 ```sh
 git clone https://github.com/fosrl/apple.git /tmp/apple-check && cd /tmp/apple-check
-VERSION=0.0.1 MARKETING_VERSION=0.0.1 BUILD_NUMBER=1 NOTARIZE=0 \
+VERSION=0.0.1 MARKETING_VERSION=0.0.1 BUILD_NUMBER=1 NOTARIZE=0 DMG_TOOL=dmgbuild \
   SPARKLE_ED_PRIVATE_KEY="$(openssl rand -base64 32)" \
   scripts/release/build-mac.sh
 ```
@@ -389,7 +394,8 @@ The scripts run on any Mac with your usual signing setup (keychain identities
 and Xcode account), not only on the runner:
 
 ```sh
-# macOS: everything but notarization; uses the Sparkle key in your keychain
+# macOS: everything but notarization; uses the Sparkle key in your keychain.
+# The DMG comes from DMG Canvas; add DMG_TOOL=dmgbuild to build it as CI does.
 VERSION=0.17.0 MARKETING_VERSION=0.17.0 BUILD_NUMBER=170099 NOTARIZE=0 \
   scripts/release/build-mac.sh
 
@@ -414,7 +420,7 @@ library afterwards (`make build`) before building in Xcode.
 | `No profile for team … matching 'Pangolin Profile 2'` | Profile missing or expired in `~/Library/Developer/Xcode/UserData/Provisioning Profiles` (§2.5), or it doesn't include the signing certificate. |
 | `Package.resolved … out of date` | Commit the updated `Package.resolved` (§3.3). |
 | Notarization `Invalid` | The job prints Apple's notarization log; it names the files and problems. |
-| DMG Canvas asks for a license or fails | Register it again (§2.3). |
+| `dmgbuild` install fails (`THESE PACKAGES DO NOT MATCH THE HASHES`, network errors) | The mini can't reach PyPI, or a pinned package changed; check `scripts/release/dmg/requirements.txt`. |
 | iOS upload: `The bundle version must be higher` / already used | The build number for that tag was uploaded already; tag a new version. |
 | iOS signing: `No Accounts` / `not authorized` | API key variables or secret missing, or the key isn't **Admin**. |
 

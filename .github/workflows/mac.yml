@@ -1,9 +1,10 @@
 name: macOS release
 
 # On a mac-X.Y.Z (or mac-X.Y.Z-rc.N) tag, builds, signs and notarizes the
-# macOS app on the self-hosted Mac mini, packages it into the DMG with DMG
-# Canvas, notarizes the DMG, signs it for Sparkle and makes the appcast, then
-# attaches the DMG and appcast to a draft GitHub release for the tag.
+# macOS app on the self-hosted Mac mini, packages it into the DMG with
+# dmgbuild (scripts/release/dmg/), notarizes the DMG, signs it for Sparkle and
+# makes the appcast, then attaches the DMG and appcast to a draft GitHub
+# release for the tag.
 # scripts/release/build-mac.sh does the build; docs/release-ci.md covers the
 # runner and how to release.
 #
@@ -112,6 +113,7 @@ jobs:
         env:
           WORK_DIR: ${{ runner.temp }}/release-mac
           OUT_DIR: ${{ runner.temp }}/out
+          DMG_TOOL: dmgbuild
           SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
         run: |
           set -eu
