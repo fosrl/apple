@@ -2,8 +2,8 @@ github.com/Microsoft/go-winio v0.6.4 h1:kJF2pamtYCWXf0xAT8sAkwKC0pMl2HYBrRPHAqyU
 github.com/Microsoft/go-winio v0.6.4/go.mod h1:1xl5JXG4ze/m74GH6Dc4Mwxfc3VL5siRVQjIAlHH07U=
 github.com/fosrl/newt v1.22.0 h1:aw07NuJCoLDVoRL6oVfl8A8lYrKBKaZlwvUTxPShym8=
 github.com/fosrl/newt v1.22.0/go.mod h1:elFS61M90NoPS6UBzeNAgpo10ZBbgFkM+QauRtqPB7s=
-github.com/fosrl/olm v1.11.0 h1:HoP1qfovkb64rm/CB94HirDOH2Cl4134zzQwQ62Ryzw=
-github.com/fosrl/olm v1.11.0/go.mod h1:0Kv9xR5LVtbA2D6TL2xyBokJhQCTX2OvbKtmPZwygas=
+github.com/fosrl/olm v1.11.1 h1:/KbY0EQSbD9KgYaxfqBH1TvESHMn/0DzELzM0WgO2L4=
+github.com/fosrl/olm v1.11.1/go.mod h1:0Kv9xR5LVtbA2D6TL2xyBokJhQCTX2OvbKtmPZwygas=
 github.com/godbus/dbus/v5 v5.2.4 h1:F2gUCy++NMIxGmo9J+z5le/+ZC8W1OgeR51P4i9ZB/U=
 github.com/godbus/dbus/v5 v5.2.4/go.mod h1:3AAv2+hPq5rdnr5txxxRwiGjPXamgoIHgz9FPBfOp3c=
 github.com/google/btree v1.1.3 h1:CVpQJjYgC4VbzxeGVHfvZrv1ctoYCAI8vbl07Fcxlyg=
