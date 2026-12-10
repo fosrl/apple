@@ -8,7 +8,6 @@ Xcode on macOS. The workflows do the same steps as releasing by hand:
 |---|---|---|---|
 | `.github/workflows/mac.yml` | tag `mac-X.Y.Z` / `mac-X.Y.Z-rc.N` | Mac mini | Go library, archive, Developer ID export, notarize app, DMG (dmgbuild), notarize DMG, Sparkle signature, `appcast.xml` and `<version>.xml`, draft GitHub release |
 | `.github/workflows/ios.yml` | tag `ios-X.Y.Z` / `ios-X.Y.Z-rc.N` | Mac mini | Go library, archive, upload to App Store Connect (TestFlight), draft GitHub release |
-| `.github/workflows/test.yml` | pull requests, pushes to `main`/`dev` | GitHub-hosted macOS | `go vet`, unsigned macOS and iOS builds |
 
 The build logic lives in `scripts/release/` so it can also be run by hand
 (see [Local dry run](#local-dry-run)). The small jobs (checking the tag,
@@ -313,9 +312,8 @@ backup from §1.3).
 ### 3.2 Keep untrusted code off the Mac mini
 
 The repository is public, so anyone can open a pull request. The release
-workflows never run for pull requests, and `test.yml` runs on GitHub's
-machines, but a pull request could add a workflow of its own that asks for the
-self-hosted runner. To stop that:
+workflows never run for pull requests, but a pull request could add a workflow
+of its own that asks for the self-hosted runner. To stop that:
 
 - **Settings → Actions → General → Approval for running fork pull request
   workflows from contributors** → **Require approval for all external
