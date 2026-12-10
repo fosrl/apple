@@ -18,7 +18,7 @@ set -euo pipefail
 #                        reads it from the keychain (as on a developer Mac)
 #   NOTARIZE             set to 0 to skip notarization (local dry run)
 #   WORK_DIR             scratch directory (default .tmp/release-mac)
-#   OUT_DIR              where the DMG and appcast go (default build/release)
+#   OUT_DIR              where the DMG and appcasts go (default build/release)
 #   DMG_TOOL             dmgcanvas (default; DMG Canvas and its template) or
 #                        dmgbuild (scripts/release/dmg/settings.py; used by CI)
 #   DMGCANVAS            path to the dmgcanvas tool
@@ -164,6 +164,8 @@ fi
 url="https://github.com/${repo}/releases/download/${tag}/$(basename "$dmg")"
 VERSION=$VERSION MARKETING_VERSION=$MARKETING_VERSION BUILD_NUMBER=$BUILD_NUMBER MIN_SYSTEM_VERSION=$min_system \
   scripts/release/make-appcast.sh "$dmg" "$url" "$signature" "$out/appcast.xml"
+# The same appcast under the version's name, kept alongside the live one.
+cp "$out/appcast.xml" "$out/$VERSION.xml"
 endgroup
 
 (cd "$out" && shasum -a 256 "$(basename "$dmg")" >"$(basename "$dmg").sha256")

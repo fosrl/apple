@@ -6,7 +6,7 @@ Xcode on macOS. The workflows do the same steps as releasing by hand:
 
 | Workflow | Trigger | Runs on | Does |
 |---|---|---|---|
-| `.github/workflows/mac.yml` | tag `mac-X.Y.Z` / `mac-X.Y.Z-rc.N` | Mac mini | Go library, archive, Developer ID export, notarize app, DMG (dmgbuild), notarize DMG, Sparkle signature, `appcast.xml`, draft GitHub release |
+| `.github/workflows/mac.yml` | tag `mac-X.Y.Z` / `mac-X.Y.Z-rc.N` | Mac mini | Go library, archive, Developer ID export, notarize app, DMG (dmgbuild), notarize DMG, Sparkle signature, `appcast.xml` and `<version>.xml`, draft GitHub release |
 | `.github/workflows/ios.yml` | tag `ios-X.Y.Z` / `ios-X.Y.Z-rc.N` | Mac mini | Go library, archive, upload to App Store Connect (TestFlight), draft GitHub release |
 | `.github/workflows/test.yml` | pull requests, pushes to `main`/`dev` | GitHub-hosted macOS | `go vet`, unsigned macOS and iOS builds |
 
@@ -273,7 +273,8 @@ VERSION=0.0.1 MARKETING_VERSION=0.0.1 BUILD_NUMBER=1 NOTARIZE=0 DMG_TOOL=dmgbuil
 ```
 
 (Go must be on `PATH` for this, e.g. `brew install go`; the workflows install
-their own.) It ends with the DMG and `appcast.xml` in `build/release/`.
+their own.) It ends with the DMG, `appcast.xml` and `<version>.xml` in
+`build/release/`.
 The throwaway Sparkle key only stands in for the real one. Delete
 `/tmp/apple-check` afterwards.
 
@@ -372,7 +373,8 @@ After that, an `ios-X.Y.Z-rc.N` tag uploads a build to TestFlight (as version
    git tag mac-0.17.0 && git push origin mac-0.17.0
    ```
 2. **macOS release** builds, notarizes and attaches
-   `Pangolin_Installer_0.17.0.dmg`, its `.sha256` and `appcast.xml` to a
+   `Pangolin_Installer_0.17.0.dmg`, its `.sha256`, `appcast.xml` and
+   `0.17.0.xml` (the same appcast under the version's name) to a
    **draft** release for the tag.
 3. Write the release notes and **publish** the release.
 4. Only after publishing (the appcast links to the release download, which is
