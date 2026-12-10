@@ -17,6 +17,7 @@ name: macOS release
 #   variables ASC_KEY_ID, ASC_ISSUER_ID
 #             XCODE_PATH (optional, default /Applications/Xcode.app)
 #
+# The build also writes <version>.xml, the same appcast under the version's name.
 # After publishing the release, upload appcast.xml to the update server as
 # /mac-client/appcast.xml (https://static.pangolin.net/mac-client/appcast.xml).
 # Not for -rc releases: Sparkle would offer the release candidate to everyone.
@@ -130,6 +131,7 @@ jobs:
             ${{ runner.temp }}/out/Pangolin_Installer_*.dmg
             ${{ runner.temp }}/out/Pangolin_Installer_*.dmg.sha256
             ${{ runner.temp }}/out/appcast.xml
+            ${{ runner.temp }}/out/${{ needs.check.outputs.version }}.xml
           if-no-files-found: error
 
       - name: Clean up
@@ -161,3 +163,4 @@ jobs:
             out/Pangolin_Installer_*.dmg
             out/Pangolin_Installer_*.dmg.sha256
             out/appcast.xml
+            out/${{ needs.check.outputs.version }}.xml
