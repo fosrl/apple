@@ -1,18 +1,25 @@
 # dmgbuild settings for the Pangolin installer DMG, used by CI
-# (scripts/release/build-mac.sh with DMG_TOOL=dmgbuild). They reproduce the
-# layout of Pangolin_Installer.dmgcanvas, as read from the .DS_Store of the
-# DMG Canvas-built 0.16.0 installer: a 600x360 window with no background
-# image, 150px icons with 12pt labels below, Pangolin on the left and the
-# Applications link on the right. If you change the layout in DMG Canvas,
-# change it here too.
+# (scripts/release/build-mac.sh with DMG_TOOL=dmgbuild).
 #
-# Defines (dmgbuild -D): app = path to Pangolin.app, volume_icon = .icns path.
+# The Finder layout that ships is not the one written from these settings:
+# build-mac.sh replaces the image's .DS_Store with scripts/release/dmg/DS_Store,
+# the layout file of the DMG Canvas-built 0.16.0 installer, because dmgbuild
+# stores the window frame from the bottom of the screen and DMG Canvas stores
+# the content area from the top. The values below match it as closely as
+# dmgbuild can (600x360 at 200,120, no background image, 150px icons, 12pt
+# labels below, Pangolin on the left, Applications on the right). If you
+# change the layout in DMG Canvas, replace DS_Store with the .DS_Store of a
+# DMG built from the new template.
+#
+# Defines (dmgbuild -D): app = path to Pangolin.app, volume_icon = .icns path,
+# format = disk image format (default ULFO; build-mac.sh builds UDRW, swaps
+# the .DS_Store, then converts to ULFO).
 
 import os.path
 
 app = defines["app"]  # noqa: F821 (dmgbuild provides defines)
 
-format = "ULFO"  # LZFSE-compressed, as DMG Canvas makes it
+format = defines.get("format", "ULFO")  # noqa: F821 (ULFO: LZFSE, as DMG Canvas makes it)
 filesystem = "APFS"
 
 files = [app]

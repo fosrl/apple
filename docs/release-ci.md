@@ -165,11 +165,13 @@ not DMG Canvas. Each run makes a throwaway Python environment with Xcode's
 `scripts/release/dmg/requirements.txt` into it, so the mini needs nothing
 beyond Xcode and internet access to PyPI.
 
-`scripts/release/dmg/settings.py` reproduces the layout of
-`Pangolin_Installer.dmgcanvas` (window size, icon size and positions, volume
-icon). DMG Canvas is still the default for builds by hand
-(`scripts/release/build-mac.sh` without `DMG_TOOL`); if you change the layout
-in DMG Canvas, make the same change in `settings.py`.
+The Finder layout comes from `scripts/release/dmg/DS_Store`, the `.DS_Store`
+of the DMG Canvas-built 0.16.0 installer, so the window opens at the same
+place and size with the same icons as with DMG Canvas (dmgbuild's own window
+settings can't express DMG Canvas's; see `settings.py`). DMG Canvas is still
+the default for builds by hand (`scripts/release/build-mac.sh` without
+`DMG_TOOL`). If you change the layout in DMG Canvas, build a DMG with it and
+copy that DMG's `.DS_Store` over `scripts/release/dmg/DS_Store`.
 
 ### 2.4 The Developer ID identity in your login keychain
 
