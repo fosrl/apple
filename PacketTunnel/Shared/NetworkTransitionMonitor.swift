@@ -34,6 +34,8 @@ class NetworkTransitionMonitor {
     private let monitor = NWPathMonitor()
     private let queue = DispatchQueue(label: "NetworkTransitionMonitor", qos: .utility)
     private var lastInterfaceType: NWInterface.InterfaceType?
+    private var lastSupportsIPv4: Bool?
+    private var lastSupportsIPv6: Bool?
     private var wasUnsatisfied = false
 
     private let logger: PangolinLog = {
@@ -108,9 +110,28 @@ class NetworkTransitionMonitor {
                 "Network became available after being unavailable", log: logger, type: .info)
         }
 
+        // Case 3: Same interface, but the address families on it changed (e.g. moving between
+        // an IPv4-only and a dual-stack Wi-Fi network without dropping the path in between).
+        // olm picks the shared socket's family on each rebind, and a dual-stack socket can't
+        // send to IPv4 destinations from the extension when the network has no IPv6.
+        if isSatisfied,
+            let lastV4 = lastSupportsIPv4, let lastV6 = lastSupportsIPv6,
+            lastV4 != path.supportsIPv4 || lastV6 != path.supportsIPv6
+        {
+            shouldRebind = true
+            os_log(
+                "Network address families changed: IPv4 %{public}@ -> %{public}@, IPv6 %{public}@ -> %{public}@",
+                log: logger, type: .info,
+                String(lastV4), String(path.supportsIPv4), String(lastV6), String(path.supportsIPv6))
+        }
+
         // Update state for next comparison
         lastInterfaceType = currentInterfaceType
         wasUnsatisfied = !isSatisfied
+        if isSatisfied {
+            lastSupportsIPv4 = path.supportsIPv4
+            lastSupportsIPv6 = path.supportsIPv6
+        }
 
         // Trigger rebind if needed (with debouncing)
         if shouldRebind {
