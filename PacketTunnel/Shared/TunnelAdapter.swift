@@ -84,6 +84,9 @@ public class TunnelAdapter {
     private var lastAppliedSettings: NEPacketTunnelNetworkSettings?
     private var lastSeenVersion: Int = -1
     private var settingsPollTimer: DispatchSourceTimer?
+    // Serial queue for the settings poller and anything else that applies settings.
+    private let settingsQueue = DispatchQueue(
+        label: "com.pangolin.tunnel.settings-poll", qos: .utility)
     private let pollInterval: TimeInterval = 0.5  // 500ms
     private var overrideDNS: Bool = false
     private var networkTransitionMonitor: NetworkTransitionMonitor?
@@ -448,8 +451,7 @@ public class TunnelAdapter {
             "Starting network settings polling (interval: %.1f seconds)", log: logger, type: .debug,
             pollInterval)
 
-        let queue = DispatchQueue(label: "com.pangolin.tunnel.settings-poll", qos: .utility)
-        let timer = DispatchSource.makeTimerSource(queue: queue)
+        let timer = DispatchSource.makeTimerSource(queue: settingsQueue)
         timer.schedule(deadline: .now() + pollInterval, repeating: pollInterval)
         timer.setEventHandler { [weak self] in
             self?.pollNetworkSettings()
@@ -794,6 +796,26 @@ public class TunnelAdapter {
             os_log("Failed to rebind socket: %{public}@", log: logger, type: .error, message)
         } else {
             os_log("Successfully rebound socket after network transition: %{public}@", log: logger, type: .info, message)
+        }
+
+        reapplyNetworkSettings()
+    }
+
+    /// Applies the current network settings again after a network transition. Excluded routes
+    /// (the Pangolin server, exit node and site endpoints, upstream DNS) are set up against the
+    /// physical network that was active when the settings were applied, and after a switch
+    /// between Wi-Fi and cellular iOS doesn't always move them: apps then can't reach those
+    /// addresses at all ("The Internet connection appears to be offline") while everything else
+    /// keeps working through the tunnel, until settings are applied again. Olm's own routes don't
+    /// change on a network switch, so the poller would never re-apply them by itself.
+    /// See https://github.com/fosrl/apple/issues/89.
+    ///
+    /// Runs on settingsQueue, like the poller, so it can't race a newer settings update.
+    private func reapplyNetworkSettings() {
+        settingsQueue.async { [weak self] in
+            guard let self = self, let settings = self.lastAppliedSettings else { return }
+            os_log("Re-applying network settings after network transition", log: self.logger, type: .info)
+            self.updateNetworkSettings(settings)
         }
     }
 
