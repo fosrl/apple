@@ -446,5 +446,17 @@ func setSystemDNS(serversJSON *C.char) *C.char {
 	return C.CString("System DNS updated")
 }
 
+// setNAT64Address reports what the OS's getaddrinfo synthesized for
+// 192.0.0.170 on the current network ("" when nothing was synthesized), from
+// which olm derives the network's NAT64 prefix. Go's sockets never get the
+// OS's own NAT64 synthesis, so without this every IPv4 destination is
+// unreachable on an IPv6-only network. Safe to call before initOlm.
+//
+//export setNAT64Address
+func setNAT64Address(address *C.char) *C.char {
+	olmpkg.SetNAT64Address(C.GoString(address))
+	return C.CString("NAT64 address updated")
+}
+
 // We need an entry point; it's ok for this to be empty
 func main() {}

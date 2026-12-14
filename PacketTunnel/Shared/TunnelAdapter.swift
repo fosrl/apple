@@ -305,6 +305,11 @@ public class TunnelAdapter {
             reportSystemDNS(NetworkTransitionMonitor.currentSystemDNSServers())
         }
 
+        // Likewise for NAT64: olm's first connection to the server happens right after
+        // startTunnel, and on an IPv6-only network it can only succeed through the
+        // synthesized address. The monitor keeps it current after that.
+        reportNAT64Address(NetworkTransitionMonitor.synthesizedNAT64Address())
+
         // Tunnel configuration
         let config: [String: Any] = [
             "endpoint": endpoint,
@@ -741,6 +746,9 @@ public class TunnelAdapter {
         monitor.onSystemDNSChanged = { [weak self] servers in
             self?.reportSystemDNS(servers)
         }
+        monitor.onNAT64AddressChanged = { [weak self] address in
+            self?.reportNAT64Address(address)
+        }
 
         // Start monitoring
         monitor.start()
@@ -773,6 +781,20 @@ public class TunnelAdapter {
         let message = String(cString: result)
         result.deallocate()
         os_log("setSystemDNS result: %{public}@", log: logger, type: .debug, message)
+    }
+
+    /// Passes the OS's NAT64 synthesis of 192.0.0.170 ("" for none) to olm, which derives the
+    /// network's NAT64 prefix from it. See NetworkTransitionMonitor.synthesizedNAT64Address.
+    private func reportNAT64Address(_ address: String) {
+        address.withCString { ptr in
+            guard let result = PangolinGo.setNAT64Address(UnsafeMutablePointer(mutating: ptr)) else {
+                os_log("Failed to call Go setNAT64Address function (returned nil)", log: logger, type: .error)
+                return
+            }
+            let message = String(cString: result)
+            result.deallocate()
+            os_log("setNAT64Address result: %{public}@", log: logger, type: .debug, message)
+        }
     }
 
     private func stopNetworkTransitionMonitoring() {
