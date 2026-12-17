@@ -763,7 +763,8 @@ class TunnelManager: NSObject, ObservableObject {
             upstreamDNSServers.append("\(secondaryDNS):53")
         }
         tunnelOptions["upstreamDNS"] = upstreamDNSServers as NSArray
-        tunnelOptions["matchDomains"] = configManager.getMatchDomains() as NSArray
+        tunnelOptions["matchDomains"] =
+            configManager.getMatchDomains().map { $0.propertyListValue } as NSArray
 
         #if os(macOS)
             var fingerprintPosturePair = await fingerprintManager.cachedFingerprintAndPostures()

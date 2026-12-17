@@ -1,5 +1,81 @@
 import Foundation
 
+// MARK: - Match Domains
+
+/// One match domain: an FQDN wildcard pattern (using * and ? wildcards, e.g.
+/// "*.proxy.internal") and, optionally, where olm sends the queries it matches. Without
+/// `servers`, olm uses the primary and secondary upstream DNS servers; without `tunnel`, the
+/// DNS over tunnel setting. Matches olm's dns.MatchDomain.
+///
+/// In JSON an entry is either a pattern string, the format older versions use, or an object:
+/// `{"domain": "*.corp.internal", "servers": ["10.0.0.53"], "tunnel": true}`. Entries without
+/// servers or a tunnel setting are written as strings, so older versions can still read them.
+struct MatchDomain: Codable, Hashable {
+    var domain: String
+    /// IP addresses of the DNS servers for this domain.
+    var servers: [String]?
+    /// Whether to query the servers through the tunnel.
+    var tunnel: Bool?
+
+    init(domain: String, servers: [String]? = nil, tunnel: Bool? = nil) {
+        self.domain = domain
+        self.servers = servers
+        self.tunnel = tunnel
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case domain
+        case servers
+        case tunnel
+    }
+
+    init(from decoder: Decoder) throws {
+        if let pattern = try? decoder.singleValueContainer().decode(String.self) {
+            self.init(domain: pattern)
+            return
+        }
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            domain: try container.decode(String.self, forKey: .domain),
+            servers: try container.decodeIfPresent([String].self, forKey: .servers),
+            tunnel: try container.decodeIfPresent(Bool.self, forKey: .tunnel))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        if isPlain {
+            var container = encoder.singleValueContainer()
+            try container.encode(domain)
+            return
+        }
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(domain, forKey: .domain)
+        try container.encodeIfPresent(servers, forKey: .servers)
+        try container.encodeIfPresent(tunnel, forKey: .tunnel)
+    }
+
+    /// Whether the entry only names a pattern, as entries in the older string-only format do.
+    var isPlain: Bool {
+        (servers ?? []).isEmpty && tunnel == nil
+    }
+
+    /// The entry as a property list value for the tunnel options: the pattern string when
+    /// plain, otherwise a dictionary with the same keys as the JSON object.
+    var propertyListValue: NSObject {
+        if isPlain {
+            return domain as NSString
+        }
+        let entry = NSMutableDictionary()
+        entry["domain"] = domain as NSString
+        if let servers, !servers.isEmpty {
+            entry["servers"] = servers as NSArray
+        }
+        if let tunnel {
+            entry["tunnel"] = NSNumber(value: tunnel)
+        }
+        return entry
+    }
+}
+
 // MARK: - Configuration
 
 struct Config: Codable {
@@ -9,10 +85,11 @@ struct Config: Codable {
     var secondaryDNSServer: String?
     var tunnelMTU: Int?
     /// FQDN wildcard patterns (using * and ? wildcards, e.g. "*.proxy.internal") that olm
-    /// should check against local records/upstream DNS. Queries for domains that don't match
-    /// any pattern are sent directly to the host's system DNS servers instead. Nil/empty means
+    /// should check against local records/upstream DNS, each with optional DNS servers and
+    /// tunnel setting of its own (see `MatchDomain`). Queries for domains that don't match any
+    /// pattern are sent directly to the host's system DNS servers instead. Nil/empty means
     /// match every domain (the feature is disabled).
-    var matchDomains: [String]?
+    var matchDomains: [MatchDomain]?
     /// When enabled, routes for individual resources are not added to the routing table and
     /// their aliases are not resolved, so all traffic is sent through the exit node instead of
     /// directly to resources. Exit node (gateway) routes are unaffected. Matches olm's
@@ -71,7 +148,7 @@ struct OrgConfig: Codable {
     var primaryDNSServer: String?
     var secondaryDNSServer: String?
     var tunnelMTU: Int?
-    var matchDomains: [String]?
+    var matchDomains: [MatchDomain]?
     var exitNodeTakesPrecedence: Bool?
     var exitNodeResourceId: Int?
 
@@ -111,8 +188,20 @@ struct ClientSettings: Codable, Hashable {
     var exitNodeTakesPrecedence: Bool?
     var exitNodeSiteResourceId: Int?
     var exitNodeLocked: Bool?
+    /// The match domain patterns alone, as servers that predate `matchDomainRoutes` send them.
     var matchDomains: [String]?
+    /// The same entries in full, with each one's DNS servers and tunnel setting.
+    var matchDomainRoutes: [MatchDomain]?
     var preferLocalRoutes: Bool?
+
+    /// The match domains the server manages, or nil if it doesn't: the full entries when the
+    /// server sends them, otherwise its plain patterns.
+    var managedMatchDomains: [MatchDomain]? {
+        if let matchDomainRoutes, !matchDomainRoutes.isEmpty {
+            return matchDomainRoutes
+        }
+        return matchDomains.map { $0.map { MatchDomain(domain: $0) } }
+    }
 
     /// The exit node the server forces, or nil if it forces none.
     var lockedExitNode: Int? {

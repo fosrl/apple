@@ -322,16 +322,21 @@ class ConfigManager: ObservableObject {
     // MARK: - Match Domains
 
     /// FQDN wildcard patterns (using * and ? wildcards, e.g. "*.proxy.internal") that olm
-    /// should check against local records/upstream DNS. Queries for domains that don't match
-    /// any pattern are sent directly to the host's system DNS servers instead.
-    func getMatchDomains() -> [String] {
-        return serverSettings?.matchDomains ?? activeOrgConfig?.matchDomains
+    /// should check against local records/upstream DNS, each with optional DNS servers and
+    /// tunnel setting of its own (see `MatchDomain`). Queries for domains that don't match any
+    /// pattern are sent directly to the host's system DNS servers instead.
+    func getMatchDomains() -> [MatchDomain] {
+        return serverSettings?.managedMatchDomains ?? activeOrgConfig?.matchDomains
             ?? config?.matchDomains ?? []
     }
 
-    func setMatchDomains(_ domains: [String]) -> Bool {
+    func setMatchDomains(_ domains: [MatchDomain]) -> Bool {
         var updatedConfig = config ?? Config()
-        let trimmed = domains.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let trimmed = domains.compactMap { entry -> MatchDomain? in
+            var entry = entry
+            entry.domain = entry.domain.trimmingCharacters(in: .whitespacesAndNewlines)
+            return entry.domain.isEmpty ? nil : entry
+        }
         updatedConfig.matchDomains = trimmed.isEmpty ? nil : trimmed
         return save(updatedConfig)
     }

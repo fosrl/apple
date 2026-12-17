@@ -289,7 +289,7 @@ public class TunnelAdapter {
         let fingerprint = Self.dictionaryValue(options, "fingerprint") ?? [:]
         let postures = Self.dictionaryValue(options, "postures") ?? [:]
         let upstreamDNS = Self.stringArrayValue(options, "upstreamDNS") ?? []
-        let matchDomains = Self.stringArrayValue(options, "matchDomains") ?? []
+        let matchDomains = Self.matchDomainValues(options, "matchDomains")
         let exitNodeTakesPrecedence = Self.boolValue(options, "exitNodeTakesPrecedence") ?? false
         let gatewaySiteResourceId = (options["gatewaySiteResourceId"] as? NSNumber)?.intValue ?? 0
         let gatewaySiteIds =
@@ -876,6 +876,27 @@ public class TunnelAdapter {
             return result
         }
         return nil
+    }
+
+    /// Reads the match domains the app passed in the tunnel options, as JSON values for olm:
+    /// a pattern string, or a dictionary with "domain" and optional "servers" and "tunnel"
+    /// (see MatchDomain in the app's Models.swift). The tunnel setting is rebuilt as a Swift
+    /// Bool so it serializes as JSON true/false, which olm requires.
+    private static func matchDomainValues(_ options: [String: NSObject], _ key: String) -> [Any] {
+        guard let array = options[key] as? NSArray else { return [] }
+        return array.compactMap { element -> Any? in
+            if let pattern = element as? String { return pattern }
+            guard let dict = element as? NSDictionary, let domain = dict["domain"] as? String
+            else { return nil }
+            var entry: [String: Any] = ["domain": domain]
+            if let servers = dict["servers"] as? NSArray {
+                entry["servers"] = servers.compactMap { $0 as? String }
+            }
+            if let tunnel = dict["tunnel"] as? NSNumber {
+                entry["tunnel"] = tunnel.boolValue
+            }
+            return entry
+        }
     }
 
     private static func stringArrayValue(
