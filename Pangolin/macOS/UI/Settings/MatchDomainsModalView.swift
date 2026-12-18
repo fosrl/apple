@@ -12,6 +12,7 @@ struct MatchDomainsModalView: View {
     @State private var errorMessage: String?
 
     private static let rowHeight: CGFloat = 30
+    private static let focusRingInset: CGFloat = 4
 
     init(initial: [MatchDomain], isPresented: Binding<Bool>, onSave: @escaping ([MatchDomain]) -> Bool) {
         self._isPresented = isPresented
@@ -65,17 +66,24 @@ struct MatchDomainsModalView: View {
                                         let id = draft.id
                                         drafts.removeAll { $0.id == id }
                                     } label: {
-                                        Image(systemName: "minus")
+                                        Image(systemName: "minus.circle.fill")
+                                            .foregroundStyle(.red)
+                                            .imageScale(.large)
                                     }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
+                                    .buttonStyle(.borderless)
                                     .help("Remove \(draft.domain.isEmpty ? "name" : draft.domain)")
+                                    .accessibilityLabel("Remove \(draft.domain.isEmpty ? "name" : draft.domain)")
                                 }
                             }
                         }
                         .font(.system(size: 13))
+                        // Room for the fields' focus rings, which the scroll view would
+                        // otherwise clip. The negative padding below keeps the fields lined
+                        // up with the text above.
+                        .padding(Self.focusRingInset)
                     }
-                    .frame(height: min(CGFloat(drafts.count + 1) * Self.rowHeight, 300))
+                    .frame(height: min(CGFloat(drafts.count + 1) * Self.rowHeight, 300) + Self.focusRingInset * 2)
+                    .padding(-Self.focusRingInset)
                 }
 
                 if let errorMessage {
