@@ -128,6 +128,29 @@ struct ConnectionSettingsView: View {
                         }
                     }
                     .disabled(serverSettings?.managesUpstreamDNS == true)
+
+                    NavigationLink {
+                        MatchDomainsView(
+                            initial: configManager.getMatchDomains(),
+                            onSave: { configManager.setMatchDomains($0) }
+                        )
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(MatchDomain.settingTitle)
+                                    .font(.body)
+                                    .managedLock(configManager.managesMatchDomains)
+                                Text(MatchDomain.settingDescription)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer()
+                            Text(MatchDomain.summary(configManager.getMatchDomains()))
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .disabled(configManager.managesMatchDomains)
                 }
             }
 
@@ -192,6 +215,107 @@ struct ConnectionSettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await tunnelManager.pollClientSettings()
+        }
+    }
+}
+
+/// Edits the match domains (Match and Route Names): the names the DNS proxy resolves, each with
+/// optional DNS servers of its own and whether to reach them through the tunnel. Other names go
+/// to the system's DNS servers.
+struct MatchDomainsView: View {
+    /// Saves the list; false if it couldn't be saved.
+    let onSave: ([MatchDomain]) -> Bool
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var drafts: [MatchDomainDraft]
+    @State private var errorMessage: String?
+
+    init(initial: [MatchDomain], onSave: @escaping ([MatchDomain]) -> Bool) {
+        self.onSave = onSave
+        self._drafts = State(initialValue: initial.map { MatchDomainDraft($0) })
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                Text(MatchDomain.editorDescription)
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+            }
+
+            if drafts.isEmpty {
+                Section {
+                    Text("All names")
+                        .foregroundColor(.secondary)
+                }
+            }
+
+            ForEach($drafts) { $draft in
+                Section {
+                    TextField("Name, e.g. *.corp.internal", text: $draft.domain)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .keyboardType(.URL)
+                    TextField("DNS servers (upstream if empty)", text: $draft.servers)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .keyboardType(.numbersAndPunctuation)
+                    Toggle("Send Over Tunnel", isOn: $draft.sendOverTunnelShown)
+                        .disabled(!draft.canSendOverTunnel)
+                    Button("Remove Name", role: .destructive) {
+                        let id = draft.id
+                        drafts.removeAll { $0.id == id }
+                    }
+                }
+            }
+
+            Section {
+                Button("Add Name") {
+                    drafts.append(MatchDomainDraft())
+                }
+            } footer: {
+                if let errorMessage {
+                    Text(errorMessage)
+                        .font(.caption)
+                        .foregroundColor(.red)
+                }
+            }
+
+            Section(MatchDomain.routingNotesTitle) {
+                ForEach(MatchDomain.routingNotes, id: \.self) { note in
+                    Text(LocalizedStringKey(note))
+                        .font(.footnote)
+                }
+            }
+        }
+        .onChange(of: drafts) { _, _ in errorMessage = nil }
+        .navigationTitle(MatchDomain.settingTitle)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel") {
+                    dismiss()
+                }
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Done") {
+                    save()
+                }
+                .fontWeight(.semibold)
+            }
+        }
+    }
+
+    private func save() {
+        switch MatchDomainDraft.matchDomains(from: drafts) {
+        case .success(let entries):
+            if onSave(entries) {
+                dismiss()
+            } else {
+                errorMessage = "Failed to save settings. Please try again."
+            }
+        case .failure(let error):
+            errorMessage = error.message
         }
     }
 }

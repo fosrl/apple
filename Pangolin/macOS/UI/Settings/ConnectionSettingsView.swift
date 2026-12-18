@@ -9,6 +9,7 @@ struct ConnectionSettingsView: View {
     @State private var showPrimaryDNSModal = false
     @State private var showSecondaryDNSModal = false
     @State private var showMTUModal = false
+    @State private var showMatchDomainsModal = false
     @State private var editingPrimaryDNS = ""
     @State private var editingSecondaryDNS = ""
     @State private var editingMTU = ""
@@ -151,6 +152,30 @@ struct ConnectionSettingsView: View {
                                 .disabled(serverSettings?.managesUpstreamDNS == true)
                             }
                             .managedSettingHelp(serverSettings?.managesUpstreamDNS == true, orgName: orgName)
+
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(MatchDomain.settingTitle)
+                                        .font(.system(size: 13))
+                                        .managedLock(configManager.managesMatchDomains)
+                                    Text(MatchDomain.settingDescription)
+                                        .font(.system(size: 11))
+                                        .foregroundColor(.secondary)
+                                }
+                                Spacer()
+                                Text(MatchDomain.summary(configManager.getMatchDomains()))
+                                    .font(.system(size: 13))
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                Button("Set...") {
+                                    showMatchDomainsModal = true
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(configManager.managesMatchDomains)
+                            }
+                            .managedSettingHelp(configManager.managesMatchDomains, orgName: orgName)
                         }
                     }
 
@@ -251,6 +276,13 @@ struct ConnectionSettingsView: View {
                 onSave: { newValue in
                     _ = configManager.setTunnelMTUFromString(newValue, scope: scope)
                 }
+            )
+        }
+        .sheet(isPresented: $showMatchDomainsModal) {
+            MatchDomainsModalView(
+                initial: configManager.getMatchDomains(),
+                isPresented: $showMatchDomainsModal,
+                onSave: { configManager.setMatchDomains($0) }
             )
         }
         .alert("Upstream DNS Server Required", isPresented: $showEnableDNSOverrideAlert) {

@@ -76,6 +76,129 @@ struct MatchDomain: Codable, Hashable {
     }
 }
 
+extension MatchDomain {
+    /// A short summary of a match domains list for Settings.
+    static func summary(_ entries: [MatchDomain]) -> String {
+        switch entries.count {
+        case 0: return "All names"
+        case 1: return entries[0].domain
+        default: return "\(entries.count) names"
+        }
+    }
+
+    /// The name of the match domains setting in Settings.
+    static let settingTitle = "Match and Route Names"
+
+    /// What the Match and Route Names setting does, below its name in Settings.
+    static let settingDescription =
+        "Optionally list the names Pangolin should look up, and add DNS servers to ask for each one. If the list is empty, Pangolin looks up every name."
+
+    /// What the match domains editor does, below its title.
+    static let editorDescription =
+        "List the names Pangolin should look up, and optionally the DNS servers to ask for each one. If the list is empty, Pangolin looks up every name."
+
+    /// The title of the notes on how lookups are routed, in the editor.
+    static let routingNotesTitle = "How lookups are routed"
+
+    /// How lookups are routed, one note per item, as Markdown (backticks for code).
+    static let routingNotes = [
+        "If no names are entered below, all names are captured by Pangolin and routed to the upstream servers (default configuration). If names are entered, a name that doesn't match any name here skips Pangolin and goes to your device's own DNS servers.",
+        "Names are checked top to bottom, and the first match is used.",
+        "To give a name more than one DNS server, separate them with commas, like `10.0.0.53, 10.0.0.54`. A name with no DNS servers uses the Primary and Secondary Upstream DNS Servers.",
+        "Send Over Tunnel sends lookups to that name's DNS servers through the tunnel, so it needs at least one server. Left unchecked, the name follows the DNS Over Tunnel setting. Servers reached through the tunnel must be IPv4 addresses that a Pangolin resource covers.",
+        "`*` matches any characters, so `*.corp.internal` matches `vpn.corp.internal` but not `corp.internal` itself.",
+    ]
+}
+
+/// A match domain being edited in Settings. Its DNS servers stay as typed until it's saved.
+///
+/// Settings offers one checkbox, Send Over Tunnel: on sends the queries to the entry's DNS
+/// servers through the tunnel (`tunnel` true), off follows the DNS Over Tunnel setting
+/// (`tunnel` nil). Sending them over the local network (`tunnel` false) can only be set in the
+/// config file for now; such an entry shows the box off and keeps false unless the box is
+/// turned on. The box only applies to the entry's own servers, so it's off and can't be turned
+/// on while the entry has none.
+struct MatchDomainDraft: Identifiable, Hashable {
+    let id = UUID()
+    var domain: String
+    var servers: String
+    var sendOverTunnel: Bool
+    /// The entry's tunnel setting when the editor opened.
+    private let storedTunnel: Bool?
+
+    init(domain: String = "", servers: String = "", tunnel: Bool? = nil) {
+        self.domain = domain
+        self.servers = servers
+        self.sendOverTunnel = tunnel == true
+        self.storedTunnel = tunnel
+    }
+
+    init(_ entry: MatchDomain) {
+        self.init(
+            domain: entry.domain,
+            servers: (entry.servers ?? []).joined(separator: ", "),
+            tunnel: entry.tunnel)
+    }
+
+    /// The DNS servers as typed, split on commas and whitespace.
+    var serverList: [String] {
+        servers.split(whereSeparator: { $0 == "," || $0.isWhitespace }).map(String.init)
+    }
+
+    /// Whether Send Over Tunnel can be turned on: only with DNS servers of its own.
+    var canSendOverTunnel: Bool { !serverList.isEmpty }
+
+    /// Send Over Tunnel as shown: never on without DNS servers.
+    var sendOverTunnelShown: Bool {
+        get { sendOverTunnel && canSendOverTunnel }
+        set { sendOverTunnel = newValue }
+    }
+
+    /// The tunnel setting to save.
+    var tunnel: Bool? {
+        if sendOverTunnel && canSendOverTunnel { return true }
+        return storedTunnel == false ? false : nil
+    }
+
+    struct ValidationError: Error {
+        let message: String
+    }
+
+    /// Checks the drafts and turns them into match domains, dropping drafts left empty. The
+    /// error names the domain that's wrong, to show below the list.
+    static func matchDomains(from drafts: [MatchDomainDraft]) -> Result<[MatchDomain], ValidationError> {
+        var entries: [MatchDomain] = []
+        for draft in drafts {
+            let domain = draft.domain.trimmingCharacters(in: .whitespacesAndNewlines)
+            let servers = draft.serverList
+            if domain.isEmpty {
+                if servers.isEmpty { continue }
+                return .failure(ValidationError(
+                    message: "Enter a domain for the DNS servers \(servers.joined(separator: ", "))"))
+            }
+            if domain.contains(where: { $0 == "," || $0.isWhitespace }) {
+                return .failure(ValidationError(
+                    message: "\"\(domain)\" isn't a domain. Enter one domain per row, like *.corp.internal"))
+            }
+            for server in servers {
+                guard let isIPv4 = IPAddressValidator.dnsServerIsIPv4(server) else {
+                    return .failure(ValidationError(
+                        message: "\(domain): \"\(server)\" isn't an IP address (e.g., 10.0.0.53 or 10.0.0.53:5353)"))
+                }
+                if draft.tunnel == true && !isIPv4 {
+                    return .failure(ValidationError(
+                        message: "\(domain): DNS servers reached through the tunnel must be IPv4 addresses"))
+                }
+            }
+            entries.append(MatchDomain(
+                domain: domain,
+                servers: servers.isEmpty ? nil : servers,
+                tunnel: draft.tunnel))
+        }
+        return .success(entries)
+    }
+}
+
 // MARK: - Configuration
 
 struct Config: Codable {
