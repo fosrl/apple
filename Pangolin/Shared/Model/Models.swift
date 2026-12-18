@@ -107,6 +107,7 @@ extension MatchDomain {
         "To give a name more than one DNS server, separate them with commas, like `10.0.0.53, 10.0.0.54`. A name with no DNS servers uses the Primary and Secondary Upstream DNS Servers.",
         "Send Over Tunnel sends lookups to that name's DNS servers through the tunnel, so it needs at least one server. Left unchecked, the name follows the DNS Over Tunnel setting. Servers reached through the tunnel must be IPv4 addresses that a Pangolin resource covers.",
         "`*` matches any characters, so `*.corp.internal` matches `vpn.corp.internal` but not `corp.internal` itself.",
+        "`?` matches exactly one character, so `host-0?.corp.internal` matches `host-01.corp.internal` but not `host-10.corp.internal`.",
     ]
 }
 
