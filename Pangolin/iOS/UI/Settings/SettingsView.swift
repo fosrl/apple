@@ -252,7 +252,7 @@ struct MatchDomainsView: View {
 
             ForEach($drafts) { $draft in
                 Section {
-                    TextField("Name, e.g. *.corp.internal", text: $draft.domain)
+                    TextField("Name", text: $draft.domain)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
                         .keyboardType(.URL)

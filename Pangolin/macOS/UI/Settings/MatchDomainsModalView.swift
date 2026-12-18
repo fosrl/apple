@@ -54,8 +54,9 @@ struct MatchDomainsModalView: View {
 
                             ForEach($drafts) { $draft in
                                 GridRow {
-                                    TextField("*.corp.internal", text: $draft.domain)
+                                    TextField("", text: $draft.domain)
                                         .textFieldStyle(.roundedBorder)
+                                        .accessibilityLabel("Name")
                                     TextField("Upstream DNS servers", text: $draft.servers)
                                         .textFieldStyle(.roundedBorder)
                                     Toggle("Send Over Tunnel", isOn: $draft.sendOverTunnelShown)
