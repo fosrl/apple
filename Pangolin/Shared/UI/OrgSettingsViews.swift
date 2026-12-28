@@ -185,7 +185,8 @@ extension ConfigManager {
     }
 
     /// How many of the settings shown in Settings the org's administrator manages. The two
-    /// upstream DNS servers count as one, and only while they're shown (DNS override is on).
+    /// upstream DNS servers count as one. They and the match domains only count while they're
+    /// shown (DNS override is on).
     var managedPreferenceCount: Int {
         guard let serverSettings else { return 0 }
         return [
@@ -194,6 +195,7 @@ extension ConfigManager {
             serverSettings.managesUpstreamDNS && getDNSOverrideEnabled(),
             serverSettings.exitNodeTakesPrecedence != nil,
             serverSettings.mtu != nil,
+            managesMatchDomains && getDNSOverrideEnabled(),
         ].filter { $0 }.count
     }
 }

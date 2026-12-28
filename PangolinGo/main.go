@@ -12,6 +12,7 @@ import (
 	"sync"
 	"syscall"
 
+	olmdns "github.com/fosrl/olm/dns"
 	dnsOverride "github.com/fosrl/olm/dns/override"
 	olmpkg "github.com/fosrl/olm/olm"
 )
@@ -28,23 +29,24 @@ type InitOlmConfig struct {
 
 // StartTunnelConfig represents the JSON configuration for startTunnel
 type StartTunnelConfig struct {
-	Endpoint                string         `json:"endpoint"`
-	ID                      string         `json:"id"`
-	Secret                  string         `json:"secret"`
-	MTU                     int            `json:"mtu"`
-	DNS                     string         `json:"dns"`
-	Holepunch               bool           `json:"holepunch"`
-	PingIntervalSeconds     int            `json:"pingIntervalSeconds"`
-	PingTimeoutSeconds      int            `json:"pingTimeoutSeconds"`
-	UserToken               string         `json:"userToken"`
-	OrgID                   string         `json:"orgId"`
-	UpstreamDNS             []string       `json:"upstreamDNS"`
-	MatchDomains            []string       `json:"matchDomains"`
-	OverrideDNS             bool           `json:"overrideDNS"`
-	TunnelDNS               bool           `json:"tunnelDNS"`
-	ExitNodeTakesPrecedence bool           `json:"exitNodeTakesPrecedence"`
-	Fingerprint             map[string]any `json:"fingerprint"`
-	Postures                map[string]any `json:"postures"`
+	Endpoint            string   `json:"endpoint"`
+	ID                  string   `json:"id"`
+	Secret              string   `json:"secret"`
+	MTU                 int      `json:"mtu"`
+	DNS                 string   `json:"dns"`
+	Holepunch           bool     `json:"holepunch"`
+	PingIntervalSeconds int      `json:"pingIntervalSeconds"`
+	PingTimeoutSeconds  int      `json:"pingTimeoutSeconds"`
+	UserToken           string   `json:"userToken"`
+	OrgID               string   `json:"orgId"`
+	UpstreamDNS         []string `json:"upstreamDNS"`
+	// MatchDomains entries are pattern strings or objects (see olm's dns.MatchDomain).
+	MatchDomains            []olmdns.MatchDomain `json:"matchDomains"`
+	OverrideDNS             bool                 `json:"overrideDNS"`
+	TunnelDNS               bool                 `json:"tunnelDNS"`
+	ExitNodeTakesPrecedence bool                 `json:"exitNodeTakesPrecedence"`
+	Fingerprint             map[string]any       `json:"fingerprint"`
+	Postures                map[string]any       `json:"postures"`
 
 	// GatewaySiteResourceID/GatewaySiteIDs, when set, establish the exit node (gateway) as the
 	// tunnel comes up. The resource ID is what olm uses to apply later server-pushed changes
@@ -444,6 +446,18 @@ func setSystemDNS(serversJSON *C.char) *C.char {
 
 	olm.SetSystemDNS(servers)
 	return C.CString("System DNS updated")
+}
+
+// setNAT64Address reports what the OS's getaddrinfo synthesized for
+// 192.0.0.170 on the current network ("" when nothing was synthesized), from
+// which olm derives the network's NAT64 prefix. Go's sockets never get the
+// OS's own NAT64 synthesis, so without this every IPv4 destination is
+// unreachable on an IPv6-only network. Safe to call before initOlm.
+//
+//export setNAT64Address
+func setNAT64Address(address *C.char) *C.char {
+	olmpkg.SetNAT64Address(C.GoString(address))
+	return C.CString("NAT64 address updated")
 }
 
 // We need an entry point; it's ok for this to be empty

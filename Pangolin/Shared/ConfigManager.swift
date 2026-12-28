@@ -169,11 +169,14 @@ class ConfigManager: ObservableObject {
             org.exitNodeTakesPrecedence =
                 org.exitNodeTakesPrecedence ?? global?.exitNodeTakesPrecedence ?? false
             org.tunnelMTU = org.tunnelMTU ?? globalMTU ?? Self.defaultTunnelMTU
+            // An empty list of its own still matches every domain if the global list changes.
+            org.matchDomains = org.matchDomains ?? global?.matchDomains ?? []
         }
     }
 
     /// Removes the active org's own settings so it uses the ones for all organizations again.
-    /// Its chosen exit node and match domains aren't part of them, so they're kept.
+    /// Its match domains go too, since they're edited with them. Its chosen exit node isn't part
+    /// of them, so it's kept.
     func resetActiveOrgSettings() -> Bool {
         guard activeOrgId != nil else { return true }
         return update(scope: .org, global: { _ in }) { org in
@@ -183,6 +186,7 @@ class ConfigManager: ObservableObject {
             org.secondaryDNSServer = nil
             org.exitNodeTakesPrecedence = nil
             org.tunnelMTU = nil
+            org.matchDomains = nil
         }
     }
 
@@ -322,18 +326,31 @@ class ConfigManager: ObservableObject {
     // MARK: - Match Domains
 
     /// FQDN wildcard patterns (using * and ? wildcards, e.g. "*.proxy.internal") that olm
-    /// should check against local records/upstream DNS. Queries for domains that don't match
-    /// any pattern are sent directly to the host's system DNS servers instead.
-    func getMatchDomains() -> [String] {
-        return serverSettings?.matchDomains ?? activeOrgConfig?.matchDomains
+    /// should check against local records/upstream DNS, each with optional DNS servers and
+    /// tunnel setting of its own (see `MatchDomain`). Queries for domains that don't match any
+    /// pattern are sent directly to the host's system DNS servers instead.
+    func getMatchDomains() -> [MatchDomain] {
+        return serverSettings?.managedMatchDomains ?? activeOrgConfig?.matchDomains
             ?? config?.matchDomains ?? []
     }
 
-    func setMatchDomains(_ domains: [String]) -> Bool {
-        var updatedConfig = config ?? Config()
-        let trimmed = domains.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        updatedConfig.matchDomains = trimmed.isEmpty ? nil : trimmed
-        return save(updatedConfig)
+    /// Whether the org's server manages the match domains, so Settings can't change them.
+    var managesMatchDomains: Bool {
+        !(serverSettings?.managedMatchDomains ?? []).isEmpty
+    }
+
+    /// Saves the match domains edited in Settings. Like the other connection settings, they go
+    /// to the active org's own settings once it has them. They also go to the org when it already
+    /// has a list of its own (for example one written into pangolin.json by hand), since that's
+    /// the list it uses.
+    func setMatchDomains(_ domains: [MatchDomain]) -> Bool {
+        let toOrg = activeOrgId != nil && (isOrgMode || activeOrgConfig?.matchDomains != nil)
+        return update(
+            scope: toOrg ? .org : .global,
+            global: { $0.matchDomains = domains.isEmpty ? nil : domains },
+            // An org keeps an empty list so it can match every domain when the global list has
+            // entries.
+            org: { $0.matchDomains = domains })
     }
 
     // MARK: - Session Cookie Name

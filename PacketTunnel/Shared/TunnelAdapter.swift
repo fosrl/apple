@@ -84,6 +84,9 @@ public class TunnelAdapter {
     private var lastAppliedSettings: NEPacketTunnelNetworkSettings?
     private var lastSeenVersion: Int = -1
     private var settingsPollTimer: DispatchSourceTimer?
+    // Serial queue for the settings poller and anything else that applies settings.
+    private let settingsQueue = DispatchQueue(
+        label: "com.pangolin.tunnel.settings-poll", qos: .utility)
     private let pollInterval: TimeInterval = 0.5  // 500ms
     private var overrideDNS: Bool = false
     private var networkTransitionMonitor: NetworkTransitionMonitor?
@@ -286,7 +289,7 @@ public class TunnelAdapter {
         let fingerprint = Self.dictionaryValue(options, "fingerprint") ?? [:]
         let postures = Self.dictionaryValue(options, "postures") ?? [:]
         let upstreamDNS = Self.stringArrayValue(options, "upstreamDNS") ?? []
-        let matchDomains = Self.stringArrayValue(options, "matchDomains") ?? []
+        let matchDomains = Self.matchDomainValues(options, "matchDomains")
         let exitNodeTakesPrecedence = Self.boolValue(options, "exitNodeTakesPrecedence") ?? false
         let gatewaySiteResourceId = (options["gatewaySiteResourceId"] as? NSNumber)?.intValue ?? 0
         let gatewaySiteIds =
@@ -301,6 +304,11 @@ public class TunnelAdapter {
         if upstreamDNS.isEmpty {
             reportSystemDNS(NetworkTransitionMonitor.currentSystemDNSServers())
         }
+
+        // Likewise for NAT64: olm's first connection to the server happens right after
+        // startTunnel, and on an IPv6-only network it can only succeed through the
+        // synthesized address. The monitor keeps it current after that.
+        reportNAT64Address(NetworkTransitionMonitor.synthesizedNAT64Address())
 
         // Tunnel configuration
         let config: [String: Any] = [
@@ -448,8 +456,7 @@ public class TunnelAdapter {
             "Starting network settings polling (interval: %.1f seconds)", log: logger, type: .debug,
             pollInterval)
 
-        let queue = DispatchQueue(label: "com.pangolin.tunnel.settings-poll", qos: .utility)
-        let timer = DispatchSource.makeTimerSource(queue: queue)
+        let timer = DispatchSource.makeTimerSource(queue: settingsQueue)
         timer.schedule(deadline: .now() + pollInterval, repeating: pollInterval)
         timer.setEventHandler { [weak self] in
             self?.pollNetworkSettings()
@@ -739,6 +746,9 @@ public class TunnelAdapter {
         monitor.onSystemDNSChanged = { [weak self] servers in
             self?.reportSystemDNS(servers)
         }
+        monitor.onNAT64AddressChanged = { [weak self] address in
+            self?.reportNAT64Address(address)
+        }
 
         // Start monitoring
         monitor.start()
@@ -773,6 +783,20 @@ public class TunnelAdapter {
         os_log("setSystemDNS result: %{public}@", log: logger, type: .debug, message)
     }
 
+    /// Passes the OS's NAT64 synthesis of 192.0.0.170 ("" for none) to olm, which derives the
+    /// network's NAT64 prefix from it. See NetworkTransitionMonitor.synthesizedNAT64Address.
+    private func reportNAT64Address(_ address: String) {
+        address.withCString { ptr in
+            guard let result = PangolinGo.setNAT64Address(UnsafeMutablePointer(mutating: ptr)) else {
+                os_log("Failed to call Go setNAT64Address function (returned nil)", log: logger, type: .error)
+                return
+            }
+            let message = String(cString: result)
+            result.deallocate()
+            os_log("setNAT64Address result: %{public}@", log: logger, type: .debug, message)
+        }
+    }
+
     private func stopNetworkTransitionMonitoring() {
         os_log("Stopping network transition monitoring", log: logger, type: .debug)
         networkTransitionMonitor?.stop()
@@ -794,6 +818,26 @@ public class TunnelAdapter {
             os_log("Failed to rebind socket: %{public}@", log: logger, type: .error, message)
         } else {
             os_log("Successfully rebound socket after network transition: %{public}@", log: logger, type: .info, message)
+        }
+
+        reapplyNetworkSettings()
+    }
+
+    /// Applies the current network settings again after a network transition. Excluded routes
+    /// (the Pangolin server, exit node and site endpoints, upstream DNS) are set up against the
+    /// physical network that was active when the settings were applied, and after a switch
+    /// between Wi-Fi and cellular iOS doesn't always move them: apps then can't reach those
+    /// addresses at all ("The Internet connection appears to be offline") while everything else
+    /// keeps working through the tunnel, until settings are applied again. Olm's own routes don't
+    /// change on a network switch, so the poller would never re-apply them by itself.
+    /// See https://github.com/fosrl/apple/issues/89.
+    ///
+    /// Runs on settingsQueue, like the poller, so it can't race a newer settings update.
+    private func reapplyNetworkSettings() {
+        settingsQueue.async { [weak self] in
+            guard let self = self, let settings = self.lastAppliedSettings else { return }
+            os_log("Re-applying network settings after network transition", log: self.logger, type: .info)
+            self.updateNetworkSettings(settings)
         }
     }
 
@@ -832,6 +876,27 @@ public class TunnelAdapter {
             return result
         }
         return nil
+    }
+
+    /// Reads the match domains the app passed in the tunnel options, as JSON values for olm:
+    /// a pattern string, or a dictionary with "domain" and optional "servers" and "tunnel"
+    /// (see MatchDomain in the app's Models.swift). The tunnel setting is rebuilt as a Swift
+    /// Bool so it serializes as JSON true/false, which olm requires.
+    private static func matchDomainValues(_ options: [String: NSObject], _ key: String) -> [Any] {
+        guard let array = options[key] as? NSArray else { return [] }
+        return array.compactMap { element -> Any? in
+            if let pattern = element as? String { return pattern }
+            guard let dict = element as? NSDictionary, let domain = dict["domain"] as? String
+            else { return nil }
+            var entry: [String: Any] = ["domain": domain]
+            if let servers = dict["servers"] as? NSArray {
+                entry["servers"] = servers.compactMap { $0 as? String }
+            }
+            if let tunnel = dict["tunnel"] as? NSNumber {
+                entry["tunnel"] = tunnel.boolValue
+            }
+            return entry
+        }
     }
 
     private static func stringArrayValue(

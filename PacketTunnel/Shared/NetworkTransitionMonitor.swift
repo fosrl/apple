@@ -34,6 +34,8 @@ class NetworkTransitionMonitor {
     private let monitor = NWPathMonitor()
     private let queue = DispatchQueue(label: "NetworkTransitionMonitor", qos: .utility)
     private var lastInterfaceType: NWInterface.InterfaceType?
+    private var lastSupportsIPv4: Bool?
+    private var lastSupportsIPv6: Bool?
     private var wasUnsatisfied = false
 
     private let logger: PangolinLog = {
@@ -48,6 +50,11 @@ class NetworkTransitionMonitor {
     /// (or "[host]:53" for IPv6) ready to hand to olm's SetSystemDNS.
     var onSystemDNSChanged: (([String]) -> Void)?
     private var lastReportedDNS: [String] = []
+
+    /// Called when the network's NAT64 synthesis result changes, with the address the OS
+    /// synthesized for 192.0.0.170 ("" when there is none). See `synthesizedNAT64Address`.
+    var onNAT64AddressChanged: ((String) -> Void)?
+    private var lastReportedNAT64Address: String?
     private var dnsWorkItem: DispatchWorkItem?
     private let dnsDebounceInterval: TimeInterval = 1.0
 
@@ -67,6 +74,9 @@ class NetworkTransitionMonitor {
         // Report an initial best-effort value right away, rather than waiting for the
         // first path update, so olm has a real value as early as possible.
         reportSystemDNSIfChanged()
+        queue.async { [weak self] in
+            self?.reportNAT64AddressIfChanged()
+        }
     }
 
     /// Stops monitoring network path changes
@@ -108,9 +118,28 @@ class NetworkTransitionMonitor {
                 "Network became available after being unavailable", log: logger, type: .info)
         }
 
+        // Case 3: Same interface, but the address families on it changed (e.g. moving between
+        // an IPv4-only and a dual-stack Wi-Fi network without dropping the path in between).
+        // olm picks the shared socket's family on each rebind, and a dual-stack socket can't
+        // send to IPv4 destinations from the extension when the network has no IPv6.
+        if isSatisfied,
+            let lastV4 = lastSupportsIPv4, let lastV6 = lastSupportsIPv6,
+            lastV4 != path.supportsIPv4 || lastV6 != path.supportsIPv6
+        {
+            shouldRebind = true
+            os_log(
+                "Network address families changed: IPv4 %{public}@ -> %{public}@, IPv6 %{public}@ -> %{public}@",
+                log: logger, type: .info,
+                String(lastV4), String(path.supportsIPv4), String(lastV6), String(path.supportsIPv6))
+        }
+
         // Update state for next comparison
         lastInterfaceType = currentInterfaceType
         wasUnsatisfied = !isSatisfied
+        if isSatisfied {
+            lastSupportsIPv4 = path.supportsIPv4
+            lastSupportsIPv6 = path.supportsIPv6
+        }
 
         // Trigger rebind if needed (with debouncing)
         if shouldRebind {
@@ -144,6 +173,7 @@ class NetworkTransitionMonitor {
 
         let workItem = DispatchWorkItem { [weak self] in
             self?.reportSystemDNSIfChanged()
+            self?.reportNAT64AddressIfChanged()
         }
         dnsWorkItem = workItem
 
@@ -161,6 +191,53 @@ class NetworkTransitionMonitor {
         lastReportedDNS = servers
         os_log("System DNS changed: %{public}@", log: logger, type: .info, servers.description)
         onSystemDNSChanged?(servers)
+    }
+
+    private func reportNAT64AddressIfChanged() {
+        let address = Self.synthesizedNAT64Address()
+        if address == lastReportedNAT64Address {
+            return
+        }
+        lastReportedNAT64Address = address
+        os_log(
+            "NAT64 synthesis result changed: %{public}@", log: logger, type: .info,
+            address.isEmpty ? "none" : address)
+        onNAT64AddressChanged?(address)
+    }
+
+    /// Asks the OS to synthesize an IPv6 address for 192.0.0.170 (the RFC 7050 well-known
+    /// IPv4 address). On an IPv6-only network with NAT64, getaddrinfo returns that address
+    /// inside the network's NAT64 prefix, which olm uses to reach IPv4 servers, exit nodes and
+    /// sites: its Go sockets never go through getaddrinfo, so they get no synthesis of their
+    /// own and fail with "network is unreachable". Returns "" on networks with IPv4.
+    /// This is the same approach WireGuard's Apple client uses for its endpoints.
+    static func synthesizedNAT64Address() -> String {
+        var hints = addrinfo()
+        hints.ai_family = AF_UNSPEC
+        hints.ai_socktype = SOCK_DGRAM
+        hints.ai_flags = AI_V4MAPPED_CFG | AI_ADDRCONFIG  // AI_DEFAULT
+
+        var result: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo("192.0.0.170", nil, &hints, &result) == 0, let first = result else {
+            return ""
+        }
+        defer { freeaddrinfo(first) }
+
+        var current: UnsafeMutablePointer<addrinfo>? = first
+        while let info = current {
+            if info.pointee.ai_family == AF_INET6, let address = info.pointee.ai_addr {
+                var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                if getnameinfo(
+                    address, info.pointee.ai_addrlen, &host, socklen_t(host.count), nil, 0,
+                    NI_NUMERICHOST) == 0
+                {
+                    // olm rejects IPv4-mapped (::ffff:) results, so no filtering is needed here.
+                    return String(cString: host)
+                }
+            }
+            current = info.pointee.ai_next
+        }
+        return ""
     }
 
     private static let staticLogger: PangolinLog = {
