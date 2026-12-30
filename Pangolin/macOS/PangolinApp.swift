@@ -87,6 +87,9 @@ struct MenuBarLabel: View {
                     NSApp.setActivationPolicy(.accessory)
                 }
             }
+            .onChange(of: tunnelManager.postureFailureCount) { _, _ in
+                DevicePostureWindow.open(with: openWindow)
+            }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 Task {
                     await tunnelManager.refreshProviderConfigurationIfOnDemandEnabled()
@@ -95,9 +98,13 @@ struct MenuBarLabel: View {
     }
 
     /// Login, settings, and onboarding windows that should keep the app in the Dock.
-    private static func hasVisibleAppWindow() -> Bool {
-        let knownIds: Set<String> = ["settings", "onboarding", CLIInstallWindow.windowID]
-        var knownTitles: Set<String> = ["Pangolin Setup", CLIInstallWindow.windowTitle]
+    static func hasVisibleAppWindow() -> Bool {
+        let knownIds: Set<String> = [
+            "settings", "onboarding", CLIInstallWindow.windowID, DevicePostureWindow.windowID,
+        ]
+        var knownTitles: Set<String> = [
+            "Pangolin Setup", CLIInstallWindow.windowTitle, DevicePostureWindow.windowTitle,
+        ]
         knownTitles.formUnion(SettingsSection.allCases.map(\.rawValue))
 
         return NSApp.windows.contains { window in
@@ -306,6 +313,13 @@ struct PangolinApp: App {
         // Install CLI Window
         Window(CLIInstallWindow.windowTitle, id: CLIInstallWindow.windowID) {
             CLIInstallWindow(installer: CLIInstaller.shared)
+        }
+        .windowResizability(.contentSize)
+        .defaultPosition(.center)
+
+        // Device posture requirements this Mac doesn't meet
+        Window(DevicePostureWindow.windowTitle, id: DevicePostureWindow.windowID) {
+            DevicePostureWindow(tunnelManager: tunnelManager)
         }
         .windowResizability(.contentSize)
         .defaultPosition(.center)

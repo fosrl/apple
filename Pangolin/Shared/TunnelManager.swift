@@ -24,6 +24,11 @@ class TunnelManager: NSObject, ObservableObject {
     /// OLM failure on the status socket while on-demand leaves the tunnel running.
     /// Cleared when registration succeeds, or when the user connects or disconnects.
     @Published var connectionErrorMessage: String?
+    /// The organization's device posture requirements this device failed on the last attempt.
+    @Published private(set) var failedPostureChecks: [PostureCheck] = []
+    /// Goes up each time the device is refused for its posture, so the window opens again even
+    /// when the same checks fail.
+    @Published private(set) var postureFailureCount = 0
 
     // Exit nodes (gateway-mode site resources). The list is for `gatewayResourcesOrgId` only;
     // use `availableExitNodes` so a stale list from another org is never shown.
@@ -85,6 +90,10 @@ class TunnelManager: NSObject, ObservableObject {
 
     // Socket polling
     private var socketPollingTask: Task<Void, Never>?
+    #if os(macOS)
+        private var postureReportTask: Task<Void, Never>?
+        private let postureCheckInterval: TimeInterval = 60
+    #endif
     private let socketPollInterval: TimeInterval = 1.0
     private var isPollingSocket = false
 
@@ -123,7 +132,6 @@ class TunnelManager: NSObject, ObservableObject {
         self.olmStatusManager = OLMStatusManager(socketManager: self.socketManager)
         self.fingerprintManager = FingerprintManager()
         #if os(macOS)
-            self.fingerprintManager.startCacheRefresh(interval: 3 * 3600)
             self.blockPageTrust = BlockPageTrustManager(socketManager: self.socketManager)
         #endif
         self.savedExitNodeResourceId = Self.savedExitNode(
@@ -766,30 +774,9 @@ class TunnelManager: NSObject, ObservableObject {
         tunnelOptions["matchDomains"] =
             configManager.getMatchDomains().map { $0.propertyListValue } as NSArray
 
-        #if os(macOS)
-            var fingerprintPosturePair = await fingerprintManager.cachedFingerprintAndPostures()
-            if fingerprintPosturePair != nil {
-                os_log(
-                    "Tunnel connect: using cached fingerprint/posture", log: logger, type: .info)
-            } else {
-                os_log(
-                    "Tunnel connect: cache miss; gathering fingerprint/posture before connect",
-                    log: logger, type: .info)
-                await fingerprintManager.refreshCache()
-                fingerprintPosturePair = await fingerprintManager.cachedFingerprintAndPostures()
-            }
-            guard let (fingerprint, postures) = fingerprintPosturePair else {
-                os_log(
-                    "Missing fingerprint/posture cache after refresh", log: logger, type: .error)
-                return nil
-            }
-        #else
-            os_log(
-                "Tunnel connect: gathering fingerprint/posture on each connect (iOS, no cache)",
-                log: logger, type: .info)
-            let fingerprint = await fingerprintManager.gatherFingerprintInfo()
-            let postures = await fingerprintManager.gatherPostureChecks()
-        #endif
+        async let gatheredFingerprint = fingerprintManager.gatherFingerprintInfo()
+        async let gatheredPostures = fingerprintManager.posturesForConnect()
+        let (fingerprint, postures) = await (gatheredFingerprint, gatheredPostures)
 
         if let fingerprintData = try? JSONEncoder().encode(fingerprint),
             let fingerprintDict = try? JSONSerialization.jsonObject(with: fingerprintData)
@@ -1398,6 +1385,10 @@ class TunnelManager: NSObject, ObservableObject {
         // Invalidate any poll from a previous run that might still be in flight.
         gatewayUpdateGeneration += 1
 
+        #if os(macOS)
+            startPostureReports()
+        #endif
+
         socketPollingTask = Task { [weak self] in
             guard let self = self else { return }
 
@@ -1409,8 +1400,9 @@ class TunnelManager: NSObject, ObservableObject {
                     // Query socket for status
                     let socketStatus = try await self.socketManager.getStatus()
 
-                    // Check if tunnel has been terminated - if so, disconnect the network extension
-                    if socketStatus.terminated {
+                    // Check if tunnel has been terminated - if so, disconnect the network extension.
+                    // With a reason, it's reported below like a failure to register.
+                    if socketStatus.terminated, socketStatus.error == nil {
                         os_log(
                             "Tunnel terminated, disconnecting network extension", log: self.logger,
                             type: .info)
@@ -1418,31 +1410,41 @@ class TunnelManager: NSObject, ObservableObject {
                         break
                     }
 
-                    // Error before registration. Stop the extension and turn off
-                    // always-on so the OS does not start it again.
-                    if let error = socketStatus.error, socketStatus.registered != true {
+                    // Refused before registration, or terminated by the server afterwards. Stop the
+                    // extension and turn off always-on so the OS does not start it again.
+                    if let error = socketStatus.error,
+                        socketStatus.terminated || socketStatus.registered != true
+                    {
                         let shouldShowAlert = !hasShownErrorAlert
                         hasShownErrorAlert = true
 
                         // Record before teardown so waitUntilSettled() callers see the
                         // error rather than a bare .disconnected status.
+                        let failedChecks = error.checks ?? []
                         await MainActor.run {
                             self.lastConnectionError = error.message
+                            self.failedPostureChecks = failedChecks
+                            if !failedChecks.isEmpty {
+                                self.postureFailureCount += 1
+                            }
                         }
 
                         if shouldShowAlert {
                             os_log(
-                                "Error received from socket before registration: %{public}@ - %{public}@",
+                                "Connection refused or terminated: %{public}@ - %{public}@",
                                 log: self.logger,
                                 type: .error,
                                 error.code,
                                 error.message)
 
                             #if os(macOS)
-                            await AlertManager.shared.showConnectionErrorNotification(
-                                title: "Connection Error",
-                                message: error.message
-                            )
+                            // Failed posture checks get their own window (DevicePostureWindow).
+                            if failedChecks.isEmpty {
+                                await AlertManager.shared.showConnectionErrorNotification(
+                                    title: "Connection Error",
+                                    message: error.message
+                                )
+                            }
                             #endif
                         }
 
@@ -1491,6 +1493,9 @@ class TunnelManager: NSObject, ObservableObject {
                             await MainActor.run {
                                 if self.connectionErrorMessage != nil {
                                     self.connectionErrorMessage = nil
+                                }
+                                if !self.failedPostureChecks.isEmpty {
+                                    self.failedPostureChecks = []
                                 }
                             }
                         }
@@ -1563,6 +1568,36 @@ class TunnelManager: NSObject, ObservableObject {
         }
     }
 
+    #if os(macOS)
+        /// Keeps the posture that olm sends with each ping current while connected. The server
+        /// disconnects a device that stops meeting the organization's requirements. The first
+        /// report also replaces values stored for an on-demand start, which can be old.
+        ///
+        /// iOS has nothing to report: its only requirement is the iOS version, which can't change
+        /// while connected.
+        private func startPostureReports() {
+            postureReportTask?.cancel()
+            postureReportTask = Task.detached(priority: .utility) {
+                [weak self, fingerprintManager, socketManager, postureCheckInterval] in
+                var reported: Postures?
+                while !Task.isCancelled, self != nil {
+                    var delay = postureCheckInterval
+                    let postures = await fingerprintManager.refreshPostures()
+                    if postures != reported, !Task.isCancelled {
+                        do {
+                            _ = try await socketManager.updateMetadata(postures: postures)
+                            reported = postures
+                        } catch {
+                            // olm isn't listening yet right after the extension starts.
+                            delay = 5
+                        }
+                    }
+                    try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                }
+            }
+        }
+    #endif
+
     /// True while NetworkExtension still has the provider up. Poll results must not
     /// move the UI back to `.registering` after the user stops the extension.
     private func providerIsRunning() -> Bool {
@@ -1591,6 +1626,10 @@ class TunnelManager: NSObject, ObservableObject {
         isPollingSocket = false
         socketPollingTask?.cancel()
         socketPollingTask = nil
+        #if os(macOS)
+            postureReportTask?.cancel()
+            postureReportTask = nil
+        #endif
 
         // Clear cached values
         lastTunnelStatus = nil

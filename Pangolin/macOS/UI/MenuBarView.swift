@@ -486,6 +486,16 @@ struct MenuBarView: View {
                 openLoginWindow(renewing: accountManager.activeAccount?.hostname)
             }
             .disabled(authManager.isDeviceAuthInProgress)
+        } else if !tunnelManager.failedPostureChecks.isEmpty,
+            tunnelManager.connectionErrorMessage != nil
+        {
+            MenuLabel(
+                text: "This device doesn't meet your organization's security requirements.",
+                systemImage: "exclamationmark.triangle.fill", tint: .orange)
+            MenuItem(title: "View Requirements…") {
+                dismissMenu()
+                DevicePostureWindow.open(with: openWindow)
+            }
         } else if let message = tunnelManager.connectionErrorMessage {
             MenuLabel(text: message, systemImage: "exclamationmark.triangle.fill", tint: .orange)
         }

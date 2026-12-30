@@ -92,16 +92,9 @@ class SocketManager {
         return try await performRequest(method: "POST", path: "/gateway/disable", body: nil)
     }
 
-    /// Updates the device fingerprint and posture checks
-    func updateMetadata(fingerprint: Fingerprint, postures: Postures) async throws
-        -> UpdateMetadataResponse
-    {
-        let payload = UpdateMetadataRequest(
-            fingerprint: fingerprint,
-            postures: postures,
-        )
-
-        let bodyData = try JSONEncoder().encode(payload)
+    /// Replaces the device posture that olm reports to the server with each ping
+    func updateMetadata(postures: Postures) async throws -> UpdateMetadataResponse {
+        let bodyData = try JSONEncoder().encode(UpdateMetadataRequest(postures: postures))
 
         return try await performRequest(method: "PUT", path: "/metadata", body: bodyData)
     }
@@ -348,6 +341,5 @@ class SocketManager {
 }
 
 private struct UpdateMetadataRequest: Codable {
-    let fingerprint: Fingerprint
     let postures: Postures
 }

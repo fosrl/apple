@@ -150,3 +150,7 @@ jobs:
           tag_name: ${{ env.TAG }}
           draft: true
           prerelease: ${{ needs.check.outputs.prerelease == 'true' }}
+          # On a re-run, append rather than overwrite notes already written.
+          append_body: true
+          body: |
+            Download on the Apple App Store: https://apps.apple.com/us/app/pangolin-client/id6757407406

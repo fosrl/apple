@@ -286,7 +286,14 @@ public class TunnelAdapter {
             return
         }
 
-        let fingerprint = Self.dictionaryValue(options, "fingerprint") ?? [:]
+        var fingerprint = Self.dictionaryValue(options, "fingerprint") ?? [:]
+        // An on-demand start uses the options stored by the last connect in the app, and the
+        // system may have been updated since. The server can require a minimum version.
+        if fingerprint["osVersion"] != nil {
+            let os = ProcessInfo.processInfo.operatingSystemVersion
+            fingerprint["osVersion"] =
+                "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)"
+        }
         let postures = Self.dictionaryValue(options, "postures") ?? [:]
         let upstreamDNS = Self.stringArrayValue(options, "upstreamDNS") ?? []
         let matchDomains = Self.matchDomainValues(options, "matchDomains")

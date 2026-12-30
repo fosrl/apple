@@ -13,71 +13,62 @@ import os.log
 #endif
 
 #if os(macOS)
-    private actor FingerprintPostureCache {
-        private var fingerprint: Fingerprint?
-        private var postures: Postures?
+    /// The last posture values read, and which reads failed since.
+    ///
+    /// A check that can't be read keeps its last value for a few reads: the server disconnects a
+    /// device whose check can't be read, so one failed read must not be reported.
+    private actor PostureCache {
+        private static let maxMissedReads = 5
 
-        func set(fingerprint: Fingerprint, postures: Postures) {
-            self.fingerprint = fingerprint
-            self.postures = postures
+        private(set) var postures: Postures?
+        private var missedReads: [String: Int] = [:]
+        private var refresh: Task<Postures, Never>?
+
+        /// Reads the values again, or waits for a read that is already running.
+        func refresh(_ gather: @escaping @Sendable () async -> Postures) async -> Postures {
+            if let refresh { return await refresh.value }
+            let task = Task { store(await gather()) }
+            refresh = task
+            let postures = await task.value
+            refresh = nil
+            return postures
         }
 
-        func snapshot() -> (Fingerprint, Postures)? {
-            guard let fingerprint, let postures else { return nil }
-            return (fingerprint, postures)
+        private func store(_ new: Postures) -> Postures {
+            func value(_ name: String, _ path: KeyPath<Postures, Bool?>) -> Bool? {
+                if let value = new[keyPath: path] {
+                    missedReads[name] = nil
+                    return value
+                }
+                guard let last = postures?[keyPath: path] else { return nil }
+                missedReads[name, default: 0] += 1
+                return missedReads[name, default: 0] <= Self.maxMissedReads ? last : nil
+            }
+            let merged = Postures(
+                autoUpdatesEnabled: value("autoUpdates", \.autoUpdatesEnabled),
+                biometricsEnabled: value("biometrics", \.biometricsEnabled),
+                diskEncrypted: value("disk", \.diskEncrypted),
+                firewallEnabled: value("firewall", \.firewallEnabled),
+                tpmAvailable: value("tpm", \.tpmAvailable),
+                macosSipEnabled: value("sip", \.macosSipEnabled),
+                macosGatekeeperEnabled: value("gatekeeper", \.macosGatekeeperEnabled),
+                macosFirewallStealthMode: value("stealthMode", \.macosFirewallStealthMode)
+            )
+            postures = merged
+            return merged
         }
     }
 #endif
 
 class FingerprintManager {
     #if os(macOS)
-        private var cacheRefreshTask: Task<Void, Never>?
-
-        private let postureCache = FingerprintPostureCache()
+        private let postureCache = PostureCache()
     #endif
 
     private let logger: PangolinLog = {
         let subsystem = Bundle.main.bundleIdentifier ?? "net.pangolin.Pangolin"
         return PangolinLog(subsystem: subsystem, category: "FingerprintManager")
     }()
-
-    deinit {
-        #if os(macOS)
-            cacheRefreshTask?.cancel()
-        #endif
-    }
-
-    /// Starts periodic in-memory refresh (immediate first run)
-    func startCacheRefresh(interval: TimeInterval = 3 * 3600) {
-        #if os(macOS)
-            guard cacheRefreshTask == nil else { return }
-
-            cacheRefreshTask = Task.detached(priority: .utility) {
-                while !Task.isCancelled {
-                    await self.refreshCache()
-                    try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
-                }
-            }
-        #endif
-    }
-
-    /// Updates in-memory fingerprint/posture cache.
-    func refreshCache() async {
-        #if os(macOS)
-            let fingerprint = await gatherFingerprintInfo()
-            let postures = await gatherPostureChecks()
-            await postureCache.set(fingerprint: fingerprint, postures: postures)
-        #endif
-    }
-
-    /// Snapshot from in-memory cache
-    func cachedFingerprintAndPostures() async -> (Fingerprint, Postures)? {
-        #if os(macOS)
-            return await postureCache.snapshot()
-        #else
-            return nil
-        #endif
-    }
 
     func gatherFingerprintInfo() async -> Fingerprint {
         let deviceModel = getDeviceModel()
@@ -114,18 +105,53 @@ class FingerprintManager {
         )
     }
 
-    func gatherPostureChecks() async -> Postures {
-        return Postures(
-            autoUpdatesEnabled: await queryAutoUpdatesEnabled(),
-            biometricsEnabled: await queryBiometricsEnabled(),
-            diskEncrypted: await queryDiskEncrypted(),
-            firewallEnabled: await queryFirewallEnabled(),
+    /// The posture to connect with. Read again on every connect, so that a setting fixed a moment
+    /// ago counts, but connecting waits no longer than a second when an earlier read can stand in.
+    func posturesForConnect() async -> Postures {
+        #if os(macOS)
+            guard let last = await postureCache.postures else { return await refreshPostures() }
+            let (results, continuation) = AsyncStream.makeStream(of: Postures.self)
+            Task { continuation.yield(await self.refreshPostures()) }
+            Task {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                continuation.yield(last)
+            }
+            for await postures in results { return postures }
+            return last
+        #else
+            return await gatherPostureChecks()
+        #endif
+    }
+
+    #if os(macOS)
+        /// Reads the posture again, for reporting it while connected.
+        func refreshPostures() async -> Postures {
+            await postureCache.refresh { await self.gatherPostureChecks() }
+        }
+    #endif
+
+    /// A check is nil when its state couldn't be read. The server treats that as not met, but
+    /// tells the user it couldn't be checked rather than that it's off.
+    private func gatherPostureChecks() async -> Postures {
+        async let autoUpdates = queryAutoUpdatesEnabled()
+        async let biometrics = queryBiometricsEnabled()
+        async let disk = queryDiskEncrypted()
+        async let firewall = queryFirewallEnabled()
+        async let sip = querySipEnabled()
+        async let gatekeeper = queryGatekeeperEnabled()
+        async let stealthMode = queryFirewallStealthMode()
+
+        return await Postures(
+            autoUpdatesEnabled: autoUpdates,
+            biometricsEnabled: biometrics,
+            diskEncrypted: disk,
+            firewallEnabled: firewall,
             // Secure Enclave and T2 are always available on iOS and macOS.
             tpmAvailable: true,
 
-            macosSipEnabled: await querySipEnabled(),
-            macosGatekeeperEnabled: await queryGatekeeperEnabled(),
-            macosFirewallStealthMode: await queryFirewallStealthMode(),
+            macosSipEnabled: sip,
+            macosGatekeeperEnabled: gatekeeper,
+            macosFirewallStealthMode: stealthMode
         )
     }
 
@@ -236,122 +262,106 @@ class FingerprintManager {
         #endif
     }
 
-    private func queryAutoUpdatesEnabled() async -> Bool {
+    private func queryAutoUpdatesEnabled() async -> Bool? {
         #if os(macOS)
-            // Check all required keys are set to 1
-            let keys = ["AutomaticDownload", "AutomaticallyInstallMacOSUpdates", "ConfigDataInstall", "CriticalUpdateInstall"]
-            var allEnabled = true
-            
-            for key in keys {
-                let rawOutput = await runCommand(["defaults", "read", "/Library/Preferences/com.apple.SoftwareUpdate.plist", key])
-                os_log("queryAutoUpdatesEnabled() - Key: %{public}@, Raw output: %{public}@", log: logger, type: .debug, key, rawOutput)
-                
-                let valueStr = rawOutput.trimmingCharacters(in: .whitespacesAndNewlines)
-                if valueStr != "1" {
-                    // If we can't read a key or it's not "1", assume not enabled
-                    allEnabled = false
-                    break
-                }
+            // Read through CFPreferences so that values set by a configuration profile count.
+            let domain = "com.apple.SoftwareUpdate" as CFString
+            CFPreferencesAppSynchronize(domain)
+            let values = [
+                "AutomaticDownload", "AutomaticallyInstallMacOSUpdates", "ConfigDataInstall",
+                "CriticalUpdateInstall",
+            ].map { key in
+                (CFPreferencesCopyAppValue(key as CFString, domain) as? NSNumber)?.boolValue
             }
-            
-            return allEnabled
+            if values.contains(false) { return false }
+            return values.contains(nil) ? nil : true
         #else
-            return false
+            return nil
         #endif
     }
 
-    private func queryBiometricsEnabled() async -> Bool {
+    private func queryBiometricsEnabled() async -> Bool? {
         #if os(macOS)
-            let rawOutput = await runCommand(["bioutil", "-r"])
-            os_log("queryBiometricsEnabled() - Raw output: %{public}@", log: logger, type: .debug, rawOutput)
-            
-            // Regex pattern: "Biometrics for unlock:" followed by optional whitespace and digits
-            let pattern = "Biometrics for unlock:\\s*(\\d+)"
-            guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else {
-                return false
-            }
-            
-            let range = NSRange(rawOutput.startIndex..<rawOutput.endIndex, in: rawOutput)
-            guard let match = regex.firstMatch(in: rawOutput, options: [], range: range) else {
-                return false
-            }
-            
-            // matches[0] is the full match, matches[1] is the captured group (the number)
-            if match.numberOfRanges > 1 {
-                let numberRange = match.range(at: 1)
-                if let swiftRange = Range(numberRange, in: rawOutput),
-                   let number = Int(rawOutput[swiftRange]),
-                   number > 0 {
-                    return true
-                }
-            }
-            
-            return false
+            let output = await runCommand(["bioutil", "-r"])
+            guard let range = output.range(
+                of: "Biometrics for unlock:\\s*\\d+", options: .regularExpression),
+                let value = output[range].split(separator: ":").last
+            else { return nil }
+            return (Int(value.trimmingCharacters(in: .whitespaces)) ?? 0) > 0
         #else
-            return false
+            return nil
         #endif
     }
 
-    private func queryDiskEncrypted() async -> Bool {
+    private func queryDiskEncrypted() async -> Bool? {
         #if os(macOS)
-            let rawOutput = await runCommand(["fdesetup", "status"])
-            os_log("queryDiskEncrypted() - Raw output: %{public}@", log: logger, type: .debug, rawOutput)
-            let output = rawOutput.lowercased()
-            return output.contains("filevault is on")
+            return state(
+                of: await runCommand(["fdesetup", "status"]),
+                on: ["filevault is on"], off: ["filevault is off"])
         #else
-            return false
+            return nil
         #endif
     }
 
-    private func queryFirewallEnabled() async -> Bool {
+    private func queryFirewallEnabled() async -> Bool? {
         #if os(macOS)
-            let rawOutput = await runCommand([
-                "/usr/libexec/ApplicationFirewall/socketfilterfw", "--getglobalstate",
-            ])
-            os_log("queryFirewallEnabled() - Raw output: %{public}@", log: logger, type: .debug, rawOutput)
-            let output = rawOutput.lowercased()
-            // Output is "Firewall is enabled. (State = 1)" or "Firewall is disabled. (State = 0)"
-            return output.contains("enabled")
+            // "Firewall is enabled. (State = 1)", or "Firewall is blocking all non-essential
+            // incoming connections. (State = 2)" with "Block all incoming connections" on.
+            return state(
+                of: await runCommand([
+                    "/usr/libexec/ApplicationFirewall/socketfilterfw", "--getglobalstate",
+                ]),
+                on: ["is enabled", "is blocking all"], off: ["is disabled"])
         #else
-            return false
+            return nil
         #endif
     }
 
-    private func querySipEnabled() async -> Bool {
+    private func querySipEnabled() async -> Bool? {
         #if os(macOS)
-            let rawOutput = await runCommand(["csrutil", "status"])
-            os_log("querySipEnabled() - Raw output: %{public}@", log: logger, type: .debug, rawOutput)
-            let output = rawOutput.lowercased()
-            return output.contains("enabled")
+            // A custom configuration means that some of its protections are off.
+            return state(
+                of: await runCommand(["csrutil", "status"]),
+                on: ["status: enabled"], off: ["status: disabled", "custom configuration"])
         #else
-            return false
+            return nil
         #endif
     }
 
-    private func queryGatekeeperEnabled() async -> Bool {
+    private func queryGatekeeperEnabled() async -> Bool? {
         #if os(macOS)
-            let rawOutput = await runCommand(["spctl", "--status"])
-            os_log("queryGatekeeperEnabled() - Raw output: %{public}@", log: logger, type: .debug, rawOutput)
-            let output = rawOutput.lowercased()
-            return output.contains("enabled")
+            return state(
+                of: await runCommand(["spctl", "--status"]),
+                on: ["assessments enabled"], off: ["assessments disabled"])
         #else
-            return false
+            return nil
         #endif
     }
 
-    private func queryFirewallStealthMode() async -> Bool {
+    private func queryFirewallStealthMode() async -> Bool? {
         #if os(macOS)
-            let rawOutput = await runCommand([
-                "/usr/libexec/ApplicationFirewall/socketfilterfw", "--getstealthmode",
-            ])
-            os_log("queryFirewallStealthMode() - Raw output: %{public}@", log: logger, type: .debug, rawOutput)
-            let output = rawOutput.lowercased()
-            // Output is "Firewall stealth mode is on" or "Firewall stealth mode is off"
-            return output.contains("is on")
+            return state(
+                of: await runCommand([
+                    "/usr/libexec/ApplicationFirewall/socketfilterfw", "--getstealthmode",
+                ]),
+                on: ["stealth mode is on", "stealth mode enabled"],
+                off: ["stealth mode is off", "stealth mode disabled"])
         #else
-            return false
+            return nil
         #endif
     }
+
+    #if os(macOS)
+        /// Reads a tool's status output. Nil when it says neither, e.g. because the tool failed.
+        /// Off wins: "custom configuration" can appear next to an "enabled" line.
+        private func state(of output: String, on: [String], off: [String]) -> Bool? {
+            let output = output.lowercased()
+            os_log("Posture check output: %{public}@", log: logger, type: .debug, output)
+            if off.contains(where: output.contains) { return false }
+            if on.contains(where: output.contains) { return true }
+            return nil
+        }
+    #endif
 
     #if os(macOS)
         private func runCommand(_ args: [String]) async -> String {

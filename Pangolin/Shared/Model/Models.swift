@@ -589,16 +589,28 @@ struct Fingerprint: Codable {
     let platformFingerprint: String
 }
 
-struct Postures: Codable {
-    let autoUpdatesEnabled: Bool
-    let biometricsEnabled: Bool
-    let diskEncrypted: Bool
-    let firewallEnabled: Bool
-    let tpmAvailable: Bool
+/// Nil values are left out of the JSON: the check couldn't be read on this device.
+struct Postures: Codable, Equatable {
+    let autoUpdatesEnabled: Bool?
+    let biometricsEnabled: Bool?
+    let diskEncrypted: Bool?
+    let firewallEnabled: Bool?
+    let tpmAvailable: Bool?
 
-    let macosSipEnabled: Bool
-    let macosGatekeeperEnabled: Bool
-    let macosFirewallStealthMode: Bool
+    let macosSipEnabled: Bool?
+    let macosGatekeeperEnabled: Bool?
+    let macosFirewallStealthMode: Bool?
+}
+
+/// A device posture requirement of the organization that this device doesn't meet.
+struct PostureCheck: Codable, Equatable, Identifiable {
+    /// "platform", "osVersion", or the name of a value in `Postures`.
+    let id: String
+    let label: String
+    /// "fail", or "unknown" when the check couldn't be read.
+    let status: String
+    /// What is wrong and how to fix it.
+    let message: String
 }
 
 // MARK: - Tunnel Status
@@ -627,6 +639,8 @@ enum TunnelStatus: String, CaseIterable {
 struct SocketStatusError: Codable, Equatable {
     let code: String
     let message: String
+    /// Set when the organization refused this device because of its posture.
+    let checks: [PostureCheck]?
 }
 
 struct SocketStatusResponse: Codable, Equatable {

@@ -18,6 +18,7 @@ struct MainView: View {
     @State private var showOrganizationPicker = false
     @State private var showExitNodePicker = false
     @State private var showLoginView = false
+    @State private var showDevicePosture = false
     @State private var startDeviceAuthImmediately = false
     @State private var selectedTab: TabSelection = .home
     @Environment(\.scenePhase) private var scenePhase
@@ -110,6 +111,9 @@ struct MainView: View {
         }
         .sheet(isPresented: $showExitNodePicker) {
             ExitNodePickerView(tunnelManager: tunnelManager)
+        }
+        .sheet(isPresented: $showDevicePosture) {
+            DevicePostureView(tunnelManager: tunnelManager)
         }
         .task(id: "\(authManager.isAuthenticated)-\(authManager.currentOrg?.orgId ?? "")") {
             await tunnelManager.refreshExitNodes()
@@ -218,6 +222,10 @@ struct MainView: View {
         guard let message = tunnelManager.connectionErrorMessage, !message.isEmpty else { return }
         guard presentedConnectionError != message else { return }
         presentedConnectionError = message
+        guard tunnelManager.failedPostureChecks.isEmpty else {
+            showDevicePosture = true
+            return
+        }
         AlertManager.shared.showAlertDialog(title: "Connection Error", message: message)
     }
 }
